@@ -51,8 +51,9 @@ class FeedStartupCacheTest {
             } else {
                 val json=when(req.url.encodedPath) {
                     "/detail" -> """<script>_ROUTER_DATA={"loaderData":{"detail_page":{"seriesDetail":{"series_id":"101","series_title":"缓存作品","vid_list":["10101","10102"]}}}};</script>"""
-                    // 2026-12-02 起先走 v5。这里照站方当天的形态：video_tab 整段被封锁（回 100103），
-                    // v5 前两条写法回空，播放地址由第三条备用写法给出。
+                    // 2026-12-02 晚起先问 video_tab。这里照「这一族这一刻被拒」的形态：video_tab 回
+                    // 100103（业务码，不是空正文），App 因此不换签名族、接着走 v5；v5 前两条写法回空，
+                    // 播放地址由第三条备用写法给出。
                     "/reading/bookapi/video_tab/multi_video_model/v1/" -> """{"code":100103,"message":"PARAM_INVALID"}"""
                     "/novel/player/multi_video_model/player/v1" -> ""
                     "/novel/player/multi_video_model/preload/v1" -> ""
@@ -74,19 +75,19 @@ class FeedStartupCacheTest {
                 } finally { backend.close() }
             }
             assertEquals(1,paths.count { it=="/detail" })
-            // 先走 v5：三条写法按顺序各试同样次数，成功的是最后那条备用写法。
+            // 先问 video_tab：一轮里三条入口各一次；它回业务码 100103 时不换签名族（换族同样被拒），
+            // 接着走 v5 的三条写法，成功的是最后那条备用写法。
+            assertEquals("video_tab 该被先问、每条入口各一次：$paths", 2 * PlayRetryPlan.hosts.size,
+                paths.count { it=="/reading/bookapi/video_tab/multi_video_model/v1/" })
             val primary=paths.count { it=="/novel/player/multi_video_model/player/v1" }
-            assertTrue("v5 该被问到：$paths", primary > 0)
+            assertTrue("video_tab 被拒之后 v5 该被问到：$paths", primary > 0)
             assertEquals("三条 v5 写法该各试同样次数：$paths", primary,
                 paths.count { it=="/novel/player/multi_video_model/preload/v1" })
             assertEquals("两条备用写法也该同样次数：$paths", primary,
                 paths.count { it=="/novel/player/multi_video_model/v1/" })
-            // v5 给得出结果时不该再问 video_tab。
-            assertEquals("v5 成功时不该再问 video_tab：$paths", 0,
-                paths.count { it=="/reading/bookapi/video_tab/multi_video_model/v1/" })
             assertEquals(listOf("bytes=0-262143","bytes=0-262143"),ranges)
-            // 两轮取址 = 三条 v5 写法，另加一次详情与两次视频分段，不该再多花请求。
-            assertTrue("取址请求数量：$paths", paths.size <= 2 * 3 + 1 + 2)
+            // 两轮取址 = video_tab 三条入口 + 三条 v5 写法，另加一次详情与两次视频分段，不该再多花请求。
+            assertTrue("取址请求数量：$paths", paths.size <= 2 * (PlayRetryPlan.hosts.size + 3) + 1 + 2)
         } finally { controller.pause().stop().destroy() }
     }
 }
