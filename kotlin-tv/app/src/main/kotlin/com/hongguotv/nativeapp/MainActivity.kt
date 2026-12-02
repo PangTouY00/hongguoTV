@@ -424,7 +424,10 @@ class MainActivity: Activity() {
      */
     private fun enterContent(target: View) {
         nav.forEach { it.nextFocusRightId=target.id }
-        target.nextFocusLeftId=nav.getOrNull(tab)?.id ?: return
+        val back=nav.getOrNull(tab)?.id ?: return
+        // 目标自己已经有「向左」的去向（同一行里的相邻按钮）时不覆盖它，否则那一行的左右链会被剪断；
+        // 那种情况下从这一行回到菜单走 ↑ 仍然通。
+        if(target.nextFocusLeftId==View.NO_ID) target.nextFocusLeftId=back
     }
     private fun navButton(label: String,index: Int): TextView {
         val item=text(label,if(widthDp()<1000) 13f else 15f).apply {
@@ -736,7 +739,10 @@ class MainActivity: Activity() {
                     button.nextFocusRightId=sourceButtons[minOf(sourceButtons.lastIndex,index+1)].id
                 }
                 container.addView(sources)
+                // 从菜单右键进来落在当前这一来源；这一排的第一个按钮另外接一条回到菜单的左键，
+                // 保证「本机收藏 ← 账户收藏」这样的相邻链不被剪断。
                 enterContent(sourceButtons[current])
+                sourceButtons.first().nextFocusLeftId=nav.getOrNull(tab)?.id ?: sourceButtons.first().nextFocusLeftId
                 favoriteCheck?.nextFocusDownId=sourceButtons[current].id
                 historyManage?.nextFocusDownId=sourceButtons[current].id
                 val note=when {

@@ -61,24 +61,29 @@ class SideRailTest {
         } finally { controller.destroy() }
     }
 
-    @Test fun posterGridStopsAtTheRail() {
+    @Test fun contentAreaStartsWhereTheRailEnds() {
         val controller=historyPage()
         try {
             val activity=controller.get()
             switchTab(activity,4)
+            val root=layout(controller)
             val metrics=activity.resources.displayMetrics
             val rail=SideRail.widthPx(metrics)
-            @Suppress("UNCHECKED_CAST")
-            val cards=(field(activity,"catalogCards") as Map<String,View>).values.toList()
-            assertTrue("这一页应当渲染出海报卡片", cards.isNotEmpty())
-            cards.forEach { card ->
-                val left=absoluteLeft(card)
-                assertTrue("卡片左边界 $left 落在侧栏（宽 $rail）里面", left>=rail)
-                assertTrue("卡片右边界 ${left+card.width} 越过了屏幕右边界 ${metrics.widthPixels}", left+card.width<=metrics.widthPixels)
-            }
-            // 列数按真正剩下的宽度推导：带侧栏的页面不会比按整屏算出更多列。
-            assertTrue("列数不该按整屏算",
-                GridMetrics.columns(metrics,SideRail.contentWidthPx(metrics))<=GridMetrics.columns(metrics))
+            // android.R.id.content → MainActivity 的 root → 这一页的外壳（左侧栏 + 内容区两块）。
+            val shell=((root as ViewGroup).getChildAt(0) as ViewGroup).getChildAt(0) as ViewGroup
+            assertEquals("目录页的外壳应当是左侧栏加内容区两块", 2, shell.childCount)
+            val railView=shell.getChildAt(0); val content=shell.getChildAt(1)
+            assertEquals("侧栏宽度只由 SideRail 一处推导", rail, railView.width)
+            assertEquals("内容区必须从侧栏的右边界开始", rail, absoluteLeft(content))
+            assertTrue("内容区越过了屏幕右边界：${absoluteLeft(content)}+${content.width} > ${metrics.widthPixels}",
+                absoluteLeft(content)+content.width<=metrics.widthPixels)
+            // 海报网格按这块宽度推导时不会超出内容区：列数与列宽用的是同一个口径。
+            val gap=GridMetrics.gap(metrics)
+            val columns=GridMetrics.columns(metrics,SideRail.contentWidthPx(metrics))
+            val gridWidth=GridMetrics.cardWidth(metrics,columns,gap,SideRail.contentWidthPx(metrics))*columns+gap*(columns-1)
+            assertTrue("按内容区推导的网格宽 $gridWidth 超过内容区宽 $content.width", gridWidth<=content.width)
+            // 带侧栏的页面不会比按整屏算出更多列。
+            assertTrue("列数不该按整屏算", columns<=GridMetrics.columns(metrics))
         } finally { controller.destroy() }
     }
 
