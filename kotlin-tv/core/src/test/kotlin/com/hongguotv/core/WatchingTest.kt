@@ -36,13 +36,17 @@ class WatchingTest {
         assertEquals(ResumeTarget(0,0),ResumePlayback.target(episodes,"removed",52000,false))
         assertEquals(ResumeTarget(1,0),ResumePlayback.target(episodes,"a",-100,false))
     }
-    @Test fun `automatic recovery is bounded until the user starts a new attempt`() {
+    @Test fun `automatic recovery waits minutes, not seconds, because the service closes the address by time window`() {
         val budget=RecoveryBudget()
+        // 2026-12-02 本机监测：同一份代码每轮换一份新注册身份，连续 9 轮拿到五档清晰度之后连续 3 轮全空。
+        // 空窗是分钟级的，秒级重试只会在同一个窗里多打几次同样的空响应。
         assertEquals(1000L,budget.delayMillis); assertTrue(budget.consume())
-        assertEquals(2500L,budget.delayMillis); assertTrue(budget.consume())
-        assertEquals(5000L,budget.delayMillis); assertTrue(budget.consume())
+        assertEquals(15000L,budget.delayMillis); assertTrue(budget.consume())
+        assertEquals(60000L,budget.delayMillis); assertTrue(budget.consume())
+        assertEquals(180000L,budget.delayMillis); assertTrue(budget.consume())
+        assertEquals(300000L,budget.delayMillis); assertTrue(budget.consume())
         repeat(10) { assertFalse(budget.consume()); assertNull(budget.delayMillis) }
-        assertEquals(3,budget.attempts)
+        assertEquals(5,budget.attempts); assertEquals(5,budget.limit)
         budget.reset(); assertEquals(1000L,budget.delayMillis); assertTrue(budget.consume())
     }
     @Test fun `legacy global defaults stay valid and invalid values have safe defaults`() {

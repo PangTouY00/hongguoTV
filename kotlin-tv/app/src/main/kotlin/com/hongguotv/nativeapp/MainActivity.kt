@@ -172,7 +172,7 @@ class MainActivity: Activity() {
         if(foreground && screen=="player" && playError && autoRecovery) {
             if(!networkAvailable()) scheduleRecovery()
             else if(recovery.consume()) {
-                DiagLog.info("Automatic playback recovery ${recovery.attempts}/3 at ${retryPosition}ms")
+                DiagLog.info("Automatic playback recovery ${recovery.attempts}/${recovery.limit} at ${retryPosition}ms")
                 playEpisode(episodeIndex,retryPosition,retryAutoplay,recovering=true)
             }
         }
@@ -1713,13 +1713,15 @@ class MainActivity: Activity() {
     }
     private fun networkAvailable(): Boolean = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)==true
     private fun currentPosition(): Long = pendingSeek ?: player?.currentPosition?.takeIf { playbackReady } ?: startPosition
+    /** 重试间隔到了分钟级，写成「180 秒后」没人能一眼看懂；超过一分钟就说几分钟。 */
+    private fun formatDelay(ms: Long): String = if (ms < 60_000) "${ms / 1000} 秒" else "${ms / 60_000} 分钟"
     private fun cancelRecovery() { main.removeCallbacks(retryRunnable); retryPending=false; autoRecovery=false }
     private fun scheduleRecovery() {
         if(!foreground || !playError || !autoRecovery || retryPending) return
-        if(!recovery.remaining) { autoRecovery=false; DiagLog.warn("Playback recovery exhausted episode=${episodeIndex+1} after 3 automatic attempts"); playbackText.text="已自动重试 3 次，仍无法播放。可手动重试或切换清晰度。"; return }
+        if(!recovery.remaining) { autoRecovery=false; DiagLog.warn("Playback recovery exhausted episode=${episodeIndex+1} after ${recovery.limit} automatic attempts"); playbackText.text="暂时取不到这一集的清晰度，已自动重试 ${recovery.limit} 次。可手动重试或切换清晰度。"; return }
         if(!networkAvailable()) { playbackText.text="网络已断开，联网后自动续播 · 第 ${episodeIndex+1} 集 ${formatTime(retryPosition)}"; return }
         val delay=recovery.delayMillis ?: return
-        playbackText.text="${if(retryAutoplay) "准备恢复播放" else "准备恢复暂停位置"} · ${delay/1000f} 秒后重试 ${recovery.attempts+1}/3 · ${formatTime(retryPosition)}"
+        playbackText.text="${if(retryAutoplay) "自动续播" else "自动回到当前位置"} · 暂时取不到这一集的清晰度 · ${formatDelay(delay)}后重试 ${recovery.attempts+1}/${recovery.limit} · ${formatTime(retryPosition)}"
         retryPending=true; main.postDelayed(retryRunnable,delay)
     }
     /** Detects growing audio/video drift (video frame processing offset stays signed) and
