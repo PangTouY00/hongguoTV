@@ -75,9 +75,9 @@ class FeedStartupCacheTest {
                 } finally { backend.close() }
             }
             assertEquals(1,paths.count { it=="/detail" })
-            // 先问 video_tab：一轮里三条入口各一次；它回业务码 100103 时不换签名族（换族同样被拒），
-            // 接着走 v5 的三条写法，成功的是最后那条备用写法。
-            assertEquals("video_tab 该被先问、每条入口各一次：$paths", 2 * PlayRetryPlan.hosts.size,
+            // 先问 video_tab：一轮里三条入口各一次（入口数量见 core 的 PlayRetryPlan，app 层看不到它）；
+            // 它回业务码 100103 时不换签名族（换族同样被拒），接着走 v5 的三条写法，成功的是最后那条备用写法。
+            assertEquals("video_tab 该被先问、每条入口各一次：$paths", 2 * 3,
                 paths.count { it=="/reading/bookapi/video_tab/multi_video_model/v1/" })
             val primary=paths.count { it=="/novel/player/multi_video_model/player/v1" }
             assertTrue("video_tab 被拒之后 v5 该被问到：$paths", primary > 0)
@@ -87,7 +87,7 @@ class FeedStartupCacheTest {
                 paths.count { it=="/novel/player/multi_video_model/v1/" })
             assertEquals(listOf("bytes=0-262143","bytes=0-262143"),ranges)
             // 两轮取址 = video_tab 三条入口 + 三条 v5 写法，另加一次详情与两次视频分段，不该再多花请求。
-            assertTrue("取址请求数量：$paths", paths.size <= 2 * (PlayRetryPlan.hosts.size + 3) + 1 + 2)
+            assertTrue("取址请求数量：$paths", paths.size <= 2 * (3 + 3) + 1 + 2)
         } finally { controller.pause().stop().destroy() }
     }
 }
