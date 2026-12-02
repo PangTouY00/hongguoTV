@@ -68,7 +68,9 @@ internal class RankingScreen(
         bar.addView(filterButton,params(-2));bar.addView(refreshButton,params(-2).apply { leftMargin=dp(8) })
         controls+=filterButton;controls+=refreshButton
         controls.forEachIndexed { i,v -> v.nextFocusLeftId=controls.getOrNull(i-1)?.id ?: v.id; v.nextFocusRightId=controls.getOrNull(i+1)?.id ?: v.id }
-        nav.forEach { it.nextFocusDownId=controls[state.board.ordinal].id }
+        // 菜单在左侧：右键进榜单控制条，控制条第一个按左键回到「排行榜」这一栏。
+        nav.forEach { it.nextFocusRightId=controls[state.board.ordinal].id }
+        controls[state.board.ordinal].nextFocusLeftId=nav[2].id
         headerRows+=bar;addView(bar)
         subtitle.setPadding(0,dp(9),0,dp(9)); subtitle.maxLines=2
         headerRows+=subtitle;addView(subtitle)
@@ -160,7 +162,7 @@ internal class RankingScreen(
             return
         }
         val saved=state.selectedId
-        val list=ContinuousCatalogView(activity,GridMetrics.columns(activity.resources.displayMetrics),controls[state.board.ordinal],{ item,recycled ->
+        val list=ContinuousCatalogView(activity,GridMetrics.columns(activity.resources.displayMetrics,SideRail.contentWidthPx(activity.resources.displayMetrics)),controls[state.board.ordinal],{ item,recycled ->
             val card=recycled as? CatalogPosterCard ?: CatalogPosterCard(activity)
             card.show(item,snapshot?.ranking?.positions?.get(item.id));cover(card.image,item.cover);card
         },{ state.selectedId=it.id },{ state.selectedId=it.id;open(it) },{ item,anchor ->state.selectedId=item.id;more(item,anchor) },{})

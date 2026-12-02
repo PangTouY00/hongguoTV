@@ -116,7 +116,7 @@ internal class HomeFeedScreen(
         intro.maxLines=6;intro.ellipsize=TextUtils.TruncateAt.END
         info.addView(intro)
         info.addView(Space(activity),lp(1,0).apply { weight=1f })
-        info.addView(label("↑ ↓  换一部\n确定  打开操作\n返回  顶部导航",13f,TvStyle.muted).apply { setLineSpacing(dp(6).toFloat(),1f) })
+        info.addView(label("↑ ↓  换一部\n确定  打开操作\n返回  左侧栏目",13f,TvStyle.muted).apply { setLineSpacing(dp(6).toFloat(),1f) })
         content.addView(info,lp(0,-1).apply { weight=1f })
         addView(content,lp(-1,0).apply { weight=1f })
         pauseButton=button("暂停试播") { toggle() }
@@ -134,7 +134,10 @@ internal class HomeFeedScreen(
         actions.setPadding(0,dp(10),0,0);actions.visibility=View.GONE;addView(actions)
         stage.nextFocusLeftId=stage.id;stage.nextFocusRightId=stage.id
         stage.nextFocusUpId=stage.id;stage.nextFocusDownId=stage.id
-        nav.forEach { it.nextFocusDownId=(if(state.recommendation) recommendButton else if(state.category==DramaCategory.COMIC) comicButton else realButton).id }
+        // 菜单在左侧：右键进首页的片种切换，第一个按钮按左键回到「首页」这一栏。
+        val entry=if(state.recommendation) recommendButton else if(state.category==DramaCategory.COMIC) comicButton else realButton
+        nav.forEach { it.nextFocusRightId=entry.id }
+        entry.nextFocusLeftId=nav.first().id
         stage.setOnFocusChangeListener { _,focused -> stage.background=TvStyle.card(activity,focused) }
         stage.setOnClickListener { showActions() }
         stage.setOnKeyListener { _,key,event ->
