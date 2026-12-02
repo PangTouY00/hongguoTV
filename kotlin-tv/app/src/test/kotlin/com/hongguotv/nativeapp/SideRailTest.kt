@@ -39,12 +39,17 @@ class SideRailTest {
             val root=layout(controller)
             val menu=labels.map { label -> texts(root).first { it.text.toString()==label } }
 
-            // 都在左侧，并且自上而下排成一列。
+            // 都在左侧，并且自上而下排成一列。View.getLeft() 是相对父节点的坐标，
+            // 要判断「在屏幕左侧」必须把每一层的偏移累加起来，这里全部按屏幕上的绝对位置量。
             val rail=SideRail.widthPx(activity.resources.displayMetrics)
-            menu.forEach { assertTrue("「${it.text}」的右边界 ${it.right} 超出侧栏宽度 $rail", it.right<=rail) }
+            menu.forEach {
+                val left=absoluteLeft(it)
+                assertTrue("「${it.text}」在屏幕上的左边界是 $left，不在侧栏（宽 $rail）里", left>=0 && left<rail)
+                assertTrue("「${it.text}」的右边界 ${left+it.width} 超出侧栏宽度 $rail", left+it.width<=rail)
+            }
             for (index in 1 until menu.size)
                 assertTrue("菜单应当自上而下排，「${menu[index].text}」没有排在「${menu[index-1].text}」下面",
-                    menu[index].top>menu[index-1].top)
+                    absoluteTop(menu[index])>absoluteTop(menu[index-1]))
 
             // 当前这一栏按上下走到相邻栏，按右键落到内容里第一个控件，那个控件按左键回到当前栏。
             val current=menu[4]
@@ -67,8 +72,9 @@ class SideRailTest {
             val cards=(field(activity,"catalogCards") as Map<String,View>).values.toList()
             assertTrue("这一页应当渲染出海报卡片", cards.isNotEmpty())
             cards.forEach { card ->
-                assertTrue("卡片左边界 ${card.left} 落在侧栏（宽 $rail）里面", card.left>=rail)
-                assertTrue("卡片右边界 ${card.right} 越过了屏幕右边界 ${metrics.widthPixels}", card.right<=metrics.widthPixels)
+                val left=absoluteLeft(card)
+                assertTrue("卡片左边界 $left 落在侧栏（宽 $rail）里面", left>=rail)
+                assertTrue("卡片右边界 ${left+card.width} 越过了屏幕右边界 ${metrics.widthPixels}", left+card.width<=metrics.widthPixels)
             }
             // 列数按真正剩下的宽度推导：带侧栏的页面不会比按整屏算出更多列。
             assertTrue("列数不该按整屏算",
@@ -88,6 +94,17 @@ class SideRailTest {
         root.layout(0,0,960,540)
         ShadowLooper.idleMainLooper()
         return root
+    }
+    /** View.getLeft()/getTop() 只相对父节点；判断「在屏幕左侧」要先把自己在每一层里的偏移加起来。 */
+    private fun absoluteLeft(view: View): Int {
+        var x=view.left; var node: Any?=view.parent
+        while(node is View) { x+=node.left; node=node.parent }
+        return x
+    }
+    private fun absoluteTop(view: View): Int {
+        var y=view.top; var node: Any?=view.parent
+        while(node is View) { y+=node.top; node=node.parent }
+        return y
     }
     private fun texts(view: View): List<TextView> = if(view is ViewGroup) (0 until view.childCount).flatMap { texts(view.getChildAt(it)) } else if(view is TextView) listOf(view) else emptyList()
     private fun switchTab(activity: MainActivity,tab: Int)=MainActivity::class.java.getDeclaredMethod("switchTab",Int::class.javaPrimitiveType).apply { isAccessible=true }.invoke(activity,tab)
