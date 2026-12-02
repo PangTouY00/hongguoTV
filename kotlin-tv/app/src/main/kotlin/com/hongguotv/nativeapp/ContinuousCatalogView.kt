@@ -223,7 +223,9 @@ internal class CatalogPosterCard(context: Context): LinearLayout(context) {
         setPadding((4*density).toInt(),(4*density).toInt(),(4*density).toInt(),(9*density).toInt())
         // 只是第一遍的估计：真正的列宽要到 onMeasure 才由 GridView 交给我们，届时会替换掉。
         val metrics=resources.displayMetrics
-        val width=GridMetrics.cardWidth(metrics,GridMetrics.columns(metrics),GridMetrics.gap(metrics))
+        // 这一页带左侧菜单栏，能用来排海报的宽度是屏幕减掉侧栏那一块。
+        val usable=SideRail.contentWidthPx(metrics)
+        val width=GridMetrics.cardWidth(metrics,GridMetrics.columns(metrics,usable),GridMetrics.gap(metrics),usable)
         preferredHeight=GridMetrics.posterHeight(width,GridMetrics.gap(metrics))
         poster.addView(image,FrameLayout.LayoutParams(-1,-1))
         poster.addView(rank,FrameLayout.LayoutParams(-2,-2,android.view.Gravity.TOP or android.view.Gravity.START))

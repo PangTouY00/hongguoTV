@@ -105,7 +105,9 @@ class HomeScreen(
         contents.removeAllViews(); rows.clear(); cards.clear(); moreButton=null; lastRow=null
         // 卡片宽度与目录页用同一套推导：同一块屏幕上两个页面给出同样的列宽，不各算各的。
         val metrics=resources.displayMetrics
-        cardWidth=GridMetrics.cardWidth(metrics,GridMetrics.columns(metrics),GridMetrics.gap(metrics))
+        // 这一页带左侧菜单栏：列数与列宽按真正剩下的那块宽度推导，和目录页用同一个口径。
+        val usable=SideRail.contentWidthPx(metrics)
+        cardWidth=GridMetrics.cardWidth(metrics,GridMetrics.columns(metrics,usable),GridMetrics.gap(metrics),usable)
         shelves.filter { it.entries.isNotEmpty() || it.more!=null }.forEach { shelf ->
             val block=LinearLayout(context).apply { orientation=VERTICAL }
             val heading=LinearLayout(context).apply { orientation=HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(dp(2),dp(4),dp(2),dp(9)) }

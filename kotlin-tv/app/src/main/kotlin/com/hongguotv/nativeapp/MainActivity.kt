@@ -373,12 +373,77 @@ class MainActivity: Activity() {
             }
         }
     }
-    private fun base(title: String?=null): LinearLayout {
+    /**
+     * 页面外壳。`rail=true` 时左侧是常驻菜单栏，右侧才是这一页的内容；不带 rail 的详情页与播放页
+     * 继续占满整屏（播放页要让画面没有黑边）。
+     */
+    private fun base(title: String?=null, rail: Boolean=false): LinearLayout {
         root.removeAllViews(); root.background=TvStyle.backdrop(this)
-        val container=column(); val horizontal=dp(widthDp()*.05f); val vertical=(resources.displayMetrics.heightPixels*.05f).toInt()
-        container.setPadding(horizontal,vertical,horizontal,vertical); root.addView(container,FrameLayout.LayoutParams(-1,-1))
+        val horizontal=dp(widthDp()*.05f); val vertical=(resources.displayMetrics.heightPixels*.05f).toInt()
+        val container=column()
+        if(rail) {
+            val shell=row()
+            shell.addView(sideRail(),lp(SideRail.widthPx(resources.displayMetrics),-1))
+            // 侧栏自己带内边距，内容区只留一条窄的左内边距：海报网格的宽度由 GridMetrics 按
+            // SideRail.contentWidthPx 推导，两边算的是同一块宽度。
+            container.setPadding(dp(14),vertical,horizontal,vertical)
+            shell.addView(container,lp(0,-1).apply { weight=1f }); root.addView(shell,FrameLayout.LayoutParams(-1,-1))
+        } else {
+            container.setPadding(horizontal,vertical,horizontal,vertical); root.addView(container,FrameLayout.LayoutParams(-1,-1))
+        }
         if(title!=null) { val heading=row(); addButton(heading,"‹ 返回") { goBack() }; heading.addView(text(title,22f).apply { setTypeface(null,Typeface.BOLD) },lp(0,dp(44)).apply { weight=1f }); container.addView(heading) }
         return container
+    }
+    /**
+     * 左侧菜单栏：品牌在顶部，七个入口竖向排。
+     *
+     * 这一排原本横在内容上方，占掉一整条高度预算，也把「当前在哪一栏」压成一行里七个相邻小块。
+     * 移到左侧之后方向跟着换：上下键在菜单里走，右键进内容，内容第一行按左键回到当前这一栏。
+     * 菜单项一律单行、放不下就省略号，不靠加宽侧栏解决长名字——侧栏宽度由 [SideRail] 一处决定。
+     */
+    private fun sideRail(): LinearLayout {
+        val rail=column().apply { setPadding(dp(10),dp(12),dp(10),dp(12)) }
+        val brand=row()
+        brand.addView(ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_icon) },lp(dp(26),dp(26)).apply { rightMargin=dp(8) })
+        brand.addView(text("红果",20f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
+        rail.addView(brand,lp(-1,-2).apply { bottomMargin=dp(12) })
+        listOf("首页","找剧","排行榜","收藏下载","观看历史","账户预约","设置").forEachIndexed { index,label ->
+            rail.addView(navButton(label,index),lp(-1,-2).apply { bottomMargin=dp(5) })
+        }
+        // 菜单内部先串好上下，再由各页面把「右键进内容」接到自己那一屏的第一个控件上。
+        nav.forEachIndexed { index,item ->
+            item.nextFocusUpId=if(index==0) item.id else nav[index-1].id
+            item.nextFocusDownId=if(index==nav.lastIndex) item.id else nav[index+1].id
+        }
+        rail.addView(text("上下换栏目 · 右键进内容",10f,muted).apply { setPadding(dp(4),dp(10),dp(4),0) })
+        return rail
+    }
+    /**
+     * 把左侧菜单和这一屏的第一个控件接起来：菜单里任何一栏按右键都落到 [target]，[target] 按左键
+     * 回到当前这一栏。各页面只负责给出自己那一屏的第一个控件，方向怎么定在这里说一次。
+     */
+    private fun enterContent(target: View) {
+        nav.forEach { it.nextFocusRightId=target.id }
+        val back=nav.getOrNull(tab)?.id ?: return
+        // 目标自己已经有「向左」的去向（同一行里的相邻按钮）时不覆盖它，否则那一行的左右链会被剪断；
+        // 那种情况下从这一行回到菜单走 ↑ 仍然通。
+        if(target.nextFocusLeftId==View.NO_ID) target.nextFocusLeftId=back
+    }
+    private fun navButton(label: String,index: Int): TextView {
+        val item=text(label,if(widthDp()<1000) 13f else 15f).apply {
+            gravity=Gravity.START or Gravity.CENTER_VERTICAL; maxLines=1; ellipsize=TextUtils.TruncateAt.END
+            minHeight=dp(40); setPadding(dp(11),dp(9),dp(11),dp(9))
+            isFocusable=true; isFocusableInTouchMode=true
+            setOnClickListener { switchTab(index) }
+        }
+        fun paint(focused: Boolean) {
+            // 当前所在的一栏恒为橙底深色字，和界面稿一致；焦点落在别的一栏时画一层玻璃加亮边。
+            item.setTextColor(if(index==tab) bg else if(focused) TvStyle.text else muted)
+            item.background=if(index==tab) rounded(accent) else if(focused) rounded(TvStyle.raised,TvStyle.edge) else rounded(Color.TRANSPARENT)
+            item.setTypeface(null,if(index==tab || focused) Typeface.BOLD else Typeface.NORMAL)
+        }
+        paint(false); item.setOnFocusChangeListener { _,focused -> paint(focused) }; nav+=item
+        return item
     }
     private fun loadCover(view: ImageView,url: String) {
         var ancestor: View?=view
@@ -492,7 +557,6 @@ class MainActivity: Activity() {
         collectionReturn=CatalogState(page,catalog,hasMore,ranking); collectionFocus=catalogFocus
         collection=kind; page=1; catalogFocus=""; showCatalog()
     }
-    private fun inlineHomeFilters()=tab==0 && resources.configuration.fontScale<=1.2f && widthDp()>=1200
     private fun isAccountHistory()=tab==4 && librarySources.accountHistory
     private fun isAccountFavorites()=tab==3 && librarySources.accountFavorites
     private fun isLocalHistory()=tab==4 && !librarySources.accountHistory
@@ -545,27 +609,9 @@ class MainActivity: Activity() {
             val cached=if(tab==0 && page==1) library.cachedHome(library.contentType) else null
             catalog=cached?.items ?: emptyList(); hasMore=cached?.hasMore ?: false; ranking=null; homeFromCache=cached!=null
         }
-        invalidatePage(); screen="catalog"; releaseCatalogViews(); browseHeaderRows=emptyList(); val container=base()
+        // 菜单栏由 base(rail=true) 生成在左侧，这里只往内容区里放这一页的东西。
+        invalidatePage(); screen="catalog"; releaseCatalogViews(); browseHeaderRows=emptyList(); val container=base(rail=true)
         if(tab!=0 && foreground && library.isLoaded && !favoriteMonitor.running) main.post { if(foreground && screen=="catalog") favoriteMonitor.check() }
-        val top=row().apply { setPadding(0,0,0,dp(8)) }
-        val brand=row()
-        brand.addView(ImageView(this).apply { setImageResource(com.hongguotv.nativeapp.R.drawable.app_icon) },lp(dp(28),dp(28)).apply { rightMargin=dp(9) })
-        brand.addView(text("红果",22f).apply { typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL) })
-        top.addView(brand,lp(dp(120),dp(44)))
-        listOf("首页","找剧","排行榜","收藏下载","观看历史","账户预约","设置").forEachIndexed { index,label ->
-            val item=addButton(top,label,index==tab) { switchTab(index) }
-            item.textSize=if(widthDp()<1000) 13f else 15f
-            item.setPadding(dp(9),dp(10),dp(9),dp(10))
-            fun paint(focused: Boolean) {
-                // 当前所在的一栏恒为橙底深色字，和界面稿一致；焦点落在别的一栏时画一层玻璃加亮边，位置仍然看得出来。
-                item.setTextColor(if(index==tab) bg else if(focused) TvStyle.text else muted)
-                item.background=if(index==tab) rounded(accent) else if(focused) rounded(TvStyle.raised,TvStyle.edge) else rounded(Color.TRANSPARENT)
-                item.setTypeface(null,if(index==tab || focused) Typeface.BOLD else Typeface.NORMAL)
-            }
-            paint(false); item.setOnFocusChangeListener { _,focused -> paint(focused) }; nav+=item
-        }
-        container.addView(top)
-        container.addView(View(this).apply { setBackgroundColor(TvStyle.outline) },lp(-1,dp(1)).apply { bottomMargin=dp(6) })
         if(tab==6) {
             val scroll=ScrollView(this); val body=column(); scroll.addView(body); container.addView(scroll,lp(-1,0).apply { weight=1f })
             settings(body); if(focusNav) nav[tab].requestFocus(); return
@@ -610,21 +656,15 @@ class MainActivity: Activity() {
             return
         }
         if(tab==0) {
-            val types=row().apply { setPadding(0,dp(8),0,dp(6)) }
-            if(!inlineHomeFilters()) types.addView(text("片库",12f,muted),lp(dp(42),-2))
+            val types=row().apply { setPadding(0,dp(2),0,dp(6)) }
+            types.addView(text("片库",12f,muted),lp(dp(42),-2))
             ContentType.entries.forEach { type ->
                 typeButtons[type]=addButton(types,type.label,library.contentType==type) { switchContentType(type) }
-                    .apply { isSelected=library.contentType==type; nextFocusUpId=nav[tab].id }
+                    .apply { isSelected=library.contentType==type; nextFocusUpId=nav[tab].id; nextFocusLeftId=nav[tab].id }
             }
-            if(inlineHomeFilters()) {
-                top.addView(Space(this),lp(0,1).apply { weight=1f })
-                typeButtons.values.forEach { view -> (view as TextView).apply { textSize=12f; minHeight=dp(34); setPadding(dp(12),dp(7),dp(12),dp(7)) } }
-                types.setPadding(0,0,0,0); top.addView(types)
-            } else {
-                if(tab==0) types.addView(text("长按确认 · 管理片单",12f,muted).apply { setPadding(dp(14),0,0,0) })
-                container.addView(types)
-            }
-            nav.forEach { it.nextFocusDownId=typeButtons.getValue(library.contentType).id }
+            types.addView(text("长按确认 · 管理片单",12f,muted).apply { setPadding(dp(14),0,0,0) })
+            container.addView(types)
+            enterContent(typeButtons.getValue(library.contentType))
         }
         if(tab==1) {
             val searchRow=row(); val input=EditText(this).apply { id=View.generateViewId(); hint="输入剧名、关键词或拼音"; setText(searchDraft ?: query); textSize=16f; setTextColor(white); setHintTextColor(muted); isSingleLine=true; maxLines=1; filters=arrayOf(android.text.InputFilter.LengthFilter(80)); imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH }
@@ -638,7 +678,7 @@ class MainActivity: Activity() {
             searchActions.addAll(listOf(recent,phone))
             if(query.isNotBlank()) searchActions+=addButton(searchRow,"返回分类") { returnToDiscovery() }.apply { nextFocusUpId=input.nextFocusUpId }
 
-            nav.forEach { it.nextFocusDownId=input.id }
+            enterContent(input)
             input.setOnEditorActionListener { _,_,_-> search(); true }; container.addView(searchRow)
             searchSuggestions=SearchSuggestionsView(this,input,listOfNotNull(searchButton)+searchActions,
                 { if(query.isBlank()) discoveryScreen?.entry()
@@ -652,7 +692,7 @@ class MainActivity: Activity() {
                 // Browsing the poster grid downward clears the page of the search and filter rows, on the remote and by dragging.
                 browser.onHeaderHidden={ hidden ->
                     searchRow.visibility=if(hidden) View.GONE else View.VISIBLE
-                    nav.getOrNull(tab)?.let { it.nextFocusDownId=if(hidden) browser.catalogGrid.id else input.id }
+                    enterContent(if(hidden) browser.catalogGrid else input)
                     browser.setUpper(if(hidden) nav[tab] else input)
                 }
                 container.addView(browser,lp(-1,0).apply { weight=1f })
@@ -699,7 +739,10 @@ class MainActivity: Activity() {
                     button.nextFocusRightId=sourceButtons[minOf(sourceButtons.lastIndex,index+1)].id
                 }
                 container.addView(sources)
-                nav.forEach { it.nextFocusDownId=sourceButtons[current].id }
+                // 从菜单右键进来落在当前这一来源；这一排的第一个按钮另外接一条回到菜单的左键，
+                // 保证「本机收藏 ← 账户收藏」这样的相邻链不被剪断。
+                enterContent(sourceButtons[current])
+                sourceButtons.first().nextFocusLeftId=nav.getOrNull(tab)?.id ?: sourceButtons.first().nextFocusLeftId
                 favoriteCheck?.nextFocusDownId=sourceButtons[current].id
                 historyManage?.nextFocusDownId=sourceButtons[current].id
                 val note=when {
@@ -727,7 +770,7 @@ class MainActivity: Activity() {
                 }
                 container.addView(filters)
                 historyManage?.nextFocusDownId=reservationFilters[if(reservationOnline) 0 else 1].id
-                nav.forEach { it.nextFocusDownId=historyManage!!.id }
+                enterContent(historyManage!!)
             }
             if(isLocalFavorites()) {
                 val status=text(favoriteMonitor.status,13f,muted).apply { setPadding(0,0,0,dp(6)) }
@@ -827,7 +870,7 @@ class MainActivity: Activity() {
             return
         }
         val metrics=resources.displayMetrics
-        val count=GridMetrics.columns(metrics); val gap=GridMetrics.gap(metrics); val width=GridMetrics.cardWidth(metrics,count,gap)
+        val usable=SideRail.contentWidthPx(metrics); val count=GridMetrics.columns(metrics,usable); val gap=GridMetrics.gap(metrics); val width=GridMetrics.cardWidth(metrics,count,gap,usable)
         val coverHeight=GridMetrics.posterHeight(width,gap)
         val cards=mutableListOf<View>()
         displayed.chunked(count).forEach { items ->
@@ -885,7 +928,7 @@ class MainActivity: Activity() {
             card.nextFocusUpId=if(index<count) (searchInput?.id ?: sourceButtons.getOrNull(if(isAccountHistory() || isAccountFavorites()) 1 else 0)?.id ?: collectionBack?.id ?: reservationFilters.getOrNull(if(reservationOnline) 0 else 1)?.id ?: typeButtons[library.contentType]?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: resumeCards.getOrNull(minOf(index,2))?.id ?: nav[tab].id) else cards[index-count].id
             card.nextFocusDownId=if(index+count<cards.size) cards[index+count].id else if(index/count<cards.lastIndex/count) cards.last().id else next?.takeIf { it.isFocusable }?.id ?: prev?.takeIf { it.isFocusable }?.id ?: card.id
         }
-        nav.forEach { it.nextFocusDownId=searchInput?.id ?: typeButtons[library.contentType]?.id ?: rankRefresh?.id ?: favoriteCheck?.id ?: historyManage?.id ?: cards.first().id }
+        enterContent(searchInput ?: typeButtons[library.contentType] ?: rankRefresh ?: favoriteCheck ?: historyManage ?: cards.first())
         rankRefresh?.nextFocusDownId=cards.first().id
         historyManage?.nextFocusDownId=reservationFilters.getOrNull(if(reservationOnline) 0 else 1)?.id ?: cards.first().id
         reservationFilters.forEach { it.nextFocusDownId=cards.first().id }
@@ -897,7 +940,7 @@ class MainActivity: Activity() {
         typeButtons.values.forEach { it.nextFocusDownId=searchInput?.id ?: collectionBack?.id ?: resumeCards.firstOrNull()?.id ?: homeUpdates?.id ?: cards.first().id }
         if(sourceButtons.isNotEmpty()) {
             val selected=sourceButtons[if(isAccountHistory() || isAccountFavorites()) 1 else 0]
-            nav.forEach { it.nextFocusDownId=selected.id }
+            enterContent(selected)
             sourceButtons.forEach { it.nextFocusDownId=cards.first().id }
             favoriteCheck?.nextFocusDownId=selected.id;historyManage?.nextFocusDownId=selected.id
         }
@@ -909,7 +952,7 @@ class MainActivity: Activity() {
         if(foldRows.isNotEmpty() && cards.isNotEmpty()) {
             val firstRow=cards.take(count)
             val restoredUp=firstRow.map { it.nextFocusUpId }
-            val restoredDown=nav.map { it.nextFocusDownId }
+            val restoredRight=nav.map { it.nextFocusRightId }
             var rowHeight=0
             var folded=false
             fun fold(value: Boolean) {
@@ -917,7 +960,7 @@ class MainActivity: Activity() {
                 folded=value
                 foldRows.forEach { it.visibility=if(value) View.GONE else View.VISIBLE }
                 firstRow.forEachIndexed { index,card -> card.nextFocusUpId=if(value) nav[tab].id else restoredUp[index] }
-                nav.forEachIndexed { index,item -> item.nextFocusDownId=if(value) cards.first().id else restoredDown[index] }
+                nav.forEachIndexed { index,item -> item.nextFocusRightId=if(value) cards.first().id else restoredRight[index] }
             }
             scroll.setOnScrollChangeListener { _,_,scrollY,_,_ ->
                 if(rowHeight==0) rowHeight=list.getChildAt(0)?.height ?: 0
@@ -950,7 +993,7 @@ class MainActivity: Activity() {
         continuousKey=requestQuery
         val upper=searchInput ?: nav[tab]
         lateinit var browser: ContinuousCatalogView
-        browser=ContinuousCatalogView(this,GridMetrics.columns(resources.displayMetrics),upper,{ item,recycled ->
+        browser=ContinuousCatalogView(this,GridMetrics.columns(resources.displayMetrics,SideRail.contentWidthPx(resources.displayMetrics)),upper,{ item,recycled ->
             val card=recycled as? CatalogPosterCard ?: CatalogPosterCard(this)
             card.show(item);loadCover(card.image,item.cover);card
         },{ item -> catalogFocus=item.id },
@@ -976,7 +1019,7 @@ class MainActivity: Activity() {
         body.addView(browser,lp(-1,0).apply { weight=1f })
         val position=catalogFocus.takeIf { it.isNotBlank() }?.let { id -> continuousPositions[continuousKey]?.takeIf { it.id==id } ?: ContinuousCatalogView.Position(id,0) }
         browser.show(catalog,hasMore && page<100,position)
-        nav.forEach { it.nextFocusDownId=searchInput?.id ?: upper.id }
+        enterContent(searchInput ?: upper)
         searchInput?.nextFocusDownId=browser.grid.id
         searchButton?.nextFocusDownId=browser.grid.id
         searchActions.forEach { it.nextFocusDownId=browser.grid.id }
@@ -1010,7 +1053,7 @@ class MainActivity: Activity() {
     private fun renderHome(body: LinearLayout,focusNav: Boolean,focusType: Boolean,loading: Boolean) {
         homeUpdateCount=library.updatedFavorites()
         val preview=SeriesPreview(this); selectionPreview=preview; body.addView(preview)
-        val top=if(inlineHomeFilters()) nav[0] else typeButtons.getValue(library.contentType)
+        val top=typeButtons.getValue(library.contentType)
         val home=HomeScreen(this,top,{ view,url,done -> loadCover(view,url,done) },{ item,label -> preview.show(item,if(label.startsWith("第 ")) selectionStatus(item) else listOf(label,selectionStatus(item)).filter { it.isNotBlank() }.joinToString(" · ")) },
             { item,resume -> openDetail(item,resume) },::quickActions,{ catalogFocus=it })
         homeScreen=home; body.addView(home,lp(-1,0).apply { weight=1f })
@@ -1020,7 +1063,6 @@ class MainActivity: Activity() {
         home.refresh.text=if(loading) if(homeFromCache) "已显示上次内容 · 正在更新热门…" else "正在更新热门…" else "刷新热门"
         home.refresh.setOnClickListener { showCatalog(true) }
         typeButtons.values.forEach { it.nextFocusDownId=home.firstId() }
-        if(inlineHomeFilters()) nav.forEach { it.nextFocusDownId=home.firstId() }
         if(focusNav) nav[0].requestFocus() else if(focusType) typeButtons.getValue(library.contentType).requestFocus()
         if(hot.isNotEmpty() && !homeContentLogged) {
             homeContentLogged=true
@@ -1183,7 +1225,7 @@ class MainActivity: Activity() {
         } }
         left.forEachIndexed { i,v -> v.nextFocusLeftId=v.id; v.nextFocusRightId=right[minOf(i,right.lastIndex)].id }
         right.forEachIndexed { i,v -> v.nextFocusLeftId=left[minOf(i,left.lastIndex)].id; v.nextFocusRightId=v.id }
-        nav.forEach { it.nextFocusDownId=qualityButton.id }
+        enterContent(qualityButton)
         parent.addView(text("红果 TV  /  ${BuildConfig.VERSION_NAME}    ·    本机记录独立保存，账户内容随登录账号切换",12f,muted).apply { setPadding(dp(2),dp(18),0,dp(10)) })
         nav[tab].requestFocus()
     }
