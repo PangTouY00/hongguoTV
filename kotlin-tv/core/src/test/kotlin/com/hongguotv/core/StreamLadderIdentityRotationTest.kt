@@ -40,12 +40,15 @@ class StreamLadderIdentityRotationTest {
     @Test fun emptyResponsesRotateTheRegisteredIdentityUntilTheLadderArrives() {
         val devices = mutableListOf<String>()
         val registrations = AtomicInteger()
+        // 一轮取址 = 三条入口 × 两族签名头（见 ContentRepository.tabLadder）。前两轮全空，
+        // 第三轮才给结果——这条锁的是「换一轮就换一份注册身份」，不是某一轮的请求条数。
+        val roundWidth = PlayRetryPlan.hosts.size * 2
         val repository = ContentRepository(
             OkHttpClient.Builder().addInterceptor { chain ->
                 val request = chain.request()
                 val body: String = if (request.url.encodedPath != tabPath) "{}" else {
                     devices += request.url.queryParameter("device_id").orEmpty()
-                    if (devices.size <= 3) "" else payload("123")
+                    if (devices.size <= roundWidth) "" else payload("123")
                 }
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                     .body(body.toResponseBody("application/json; charset=utf-8".toMediaType())).build()
