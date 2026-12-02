@@ -137,6 +137,104 @@
 
 真机播放仍未验收：本机只验证到「取到五档与真实 `main_url`」。
 
+## 2026-12-02（同日续）：站方按时间窗放行播放模型
+
+0.1.31 装机日志（2026-12-02 18:13–18:14，第 153 集）里四条路径同时全空，形状与上一节一样，但这次连 v5 三条写法也是空的：
+
+```
+取址第1轮 → 当前取址写法没有结果 EmptyPlaybackResponseException → 换 preload/v1 → 换 multi_video_model/v1/ → v5 取址失败
+取址第1轮 账号Cookie=带 → video_tab b/hl/lf 失败 EmptyContentException（HTTP 200，0 字节，带服务端 logid）
+取址第1轮 账号Cookie=带 → POST video_model 失败 EmptyContentException
+取址第2/3/4轮 新注册身份 → 同样的形状，四份新身份全空
+```
+
+每个请求都真实往返 100–900ms 并带回服务端 logid，所以不是握手失败、不是取消。本机在同一台手机上做单变量对照：
+
+| 对照 | 探针 | 结果 |
+| --- | --- | --- |
+| 签名器比注册身份旧；进程启动时间取一小时前 | `ProcessAgeProbe` | 三组全部成功，各 5 档 |
+| 同一条 HTTP 连接上先吃一次空响应，再发正常请求 | `ConnectionCarryProbe` | 基准也空、`evictAll()` 清池后仍空——不是连接池 |
+| 设备时钟 | 日志里的 `本机epochSec=1796206407` | 换算 2026-12-02 18:13:27 CST，与服务端 logid 逐秒一致 |
+| HTTP 客户端与加密实现 | 依赖比对 | 探针与 App 同为 okhttp 4.12.0；SM3 是 core 内的纯 Kotlin 实现，MD5/AES 是标准算法 |
+
+决定性的是时间窗监测（`AddressWindowProbe`：同一台机器、同一份代码、每一轮换一份新注册身份、每 30 秒一轮）：
+
+```
+10:32:52 → 10:36:56   连续 9 轮全部放行，各 5 档清晰度
+10:37:27 → 10:38:28   连续 3 轮全空（HTTP 200 + 0 字节）
+```
+
+窗口切换是突然的，而且空的时候响应反而更快（350–377ms，服务端不生成模型直接回空）。同一份代码在几分钟内从「连续 9 次成功」翻到「连续 3 次空」，中间客户端侧没有任何改动。
+
+判读：装机上那段全空是正落在一个空窗里。用户说的「退出 App 重开之后才能播」，那笔时间只是让窗口过去了。上一节留的那句「站方对播放模型的放行按时间窗波动」到这里被直接测到了。此前记的「同一份身份被拒会一直回空、换新身份立刻放行」仍然成立，但它解释不了这件事——同一个窗里换多少份新注册身份都一样空。
+
+改法（`fix-playback-address-window`）：只改自动恢复的时间尺度与说法，不动取址轮次——换身份那条规律是实测出来的，由 `StreamLadderIdentityRotationTest` 锁着。
+
+- `RecoveryBudget` 的间隔从 1s/2.5s/5s 三次改成 1s/15s/60s/180s/300s 五次：第一次接住瞬时抖动，后面四次跨过分钟级的空窗。
+- 界面把「已自动重试 3 次，仍无法播放」换成「暂时取不到这一集的清晰度 · 3 分钟后重试 4/5 · …」，让人知道等就行，不必退出重开。
+
+三个探针收在 [`tools/probes/`](tools/probes/)：`ProcessAgeProbe.kt`、`ConnectionCarryProbe.kt`、`AddressWindowProbe.kt`。
+
+真机侧仍未验收这次改动：需要装机看空窗里是否自动恢复成功。
+
+## 2026-12-02（当晚再续）：翻回来的不是时间窗，是签名头族
+
+上一节发完调试包后，用户退回 0.1.31（它的取址顺序是 video_tab 在前），几分钟后又播不了。0.1.32 调试包与 0.1.31 走的是同一条取址代码，所以两边形状一样（logcat `HongguoTV`，21:57 与 21:58，第 160 集）：
+
+```
+取址第1轮 新注册身份 → v5 三条写法（当前写法 / preload/v1 / v1/）全部 EmptyPlaybackResponseException
+取址第1轮 账号Cookie=带 → video_tab b/hl/lf 失败 EmptyContentException（HTTP 200，0 字节，带服务端 logid）
+取址第1轮 账号Cookie=带 → POST video_model 失败 同上
+```
+
+同一时刻同一进程里的其它接口全正常，这是把「网络/设备/账号/时钟」一次排除掉的对照：
+
+```
+21:58:26  Home recommendations elapsedMs=1223            ← 读到
+21:58:32  Rank prefetch board=真人剧 ok=true items=100 pages=5/5
+21:58:33  Rank prefetch board=综合/漫剧/AI 剧 ok=true items=100 pages=5/5
+```
+
+接着把时间窗监测跑满：`AddressWindowProbe` 对两集各 15 轮、每 60 秒一轮、每轮换一份新注册身份（22:05–22:20）：
+
+```
+7707534162911104062（第 160 集）：15 轮中 0 轮拿到清晰度，单轮 270–532ms
+7707531256791108670（上午成功过的那一集）：15 轮中 0 轮拿到清晰度，单轮 284–587ms
+```
+
+两集同时全空，所以不是「这一集没资源」。空的时候单轮反而更快（270–590ms），与上一节一样：服务端不生成播放模型直接回空。
+
+### 决定性的一步：把签名头族再当一次变量
+
+上一节没有做这件事——它把「全空」当成了窗口，没有重跑四路对照。这次跑了（`PlaybackSignatureProbe`，同一份新注册身份、同一个域名 `api5-normal-sinfonlineb`、同一份参数，只有签名头不同）：
+
+| 写法 | 签名头 | 结果 |
+| --- | --- | --- |
+| A 旧族 | `x-argus` `x-ladon` `x-khronos` `x-ss-req-ticket`（PlayerSigner 真算）+ `sdk-version` `x-xs-from-web`，App UA | **HTTP 200，23067 字节，code=0 完整模型** |
+| B v5 族 | `x-khronos` `x-helios` `x-medusa` | HTTP 200，0 字节 |
+| C 无签名 | — | HTTP 200，0 字节 |
+| D v5 族 + `x-argus`/`x-ladon` | 两族混带 | HTTP 200，0 字节 |
+
+同一时刻 `CurrentAppProbe` 把 v5 的三条写法也拆开跑了一遍：`preload/v1 @reading.snssdk.com`（上游形态、`device_level=4`、系统 UA）、同一条但 App UA、同一条但 `device_level=1`、`player/v1 @api5-normal-sinfonlinea`——四条全部 HTTP 200 + 0 字节。
+
+对照 2026-11-23 那一次四路（B 回 22070 字节完整模型，A 与 C 回 0 字节），**两次结果正好相反**。同一天上午与晚上各一次：上午 v5 给结果、`GET video_tab` 整段封锁；晚上 `GET video_tab` 旧族给结果、v5 三条写法与两族混带全空。
+
+判读：「站方按时间窗放行播放模型」这句话本身没错，但窗不是按请求路径开的，是**按签名头族**开的。把任何一族写成「永远先问」或「只带这一族」，都是把一次观察当成了固定规律——2026-11-23 那次「只带 v5」和 2026-12-02 上午那次「v5 排第一」各成立了一段时间，然后各自被当晚的对照推翻。
+
+### 改法
+
+两族都留在取址里，顺序不硬编码：
+
+- `ContentRepository.SignatureFamily` 把两种请求形态显式分开；`playbackRequest(..., family)` 两条都发得出。旧族那条照 A 的形态逐字对齐（去掉 `x-gorgon` 与 medusa/helios，覆盖 PlayerSigner 真算的四条头，带 `sdk-version`/`x-xs-from-web`，UA 用 App UA）。
+- `tabLadder` 先问上一次给结果的那一族，那一族把三条入口撞空后换另一族从最健康的入口再问一遍；两族用同一份域名快照，冷却不让第二条族跳过某条入口。
+- 只有「回空」才换族。业务码非 0（110001、100103）是账号侧的拒绝，换一族同样被拒，未登录时不为此多付三条入口。
+- `resolveLadder` 的 video_tab / v5 两条路同样按上一次给结果的那条排（`tabFirst`）。会话内第一次取址用实测默认（当晚：video_tab 旧族先），之后哪条给得出结果就先问哪条；不跨进程持久化——重启后多付一轮，换回的是不用猜。
+- 日志写清每一条请求带的是哪一族：`video_tab b 失败 …（这条带的是旧族签名头）`、成功时 `取址成功：清晰度来自 video_tab（不带账号 Cookie，旧族签名头）`。
+
+锁这套行为的测试：`PlaybackPathFallbackTest`（先问的族成功时不多花请求；撞空后换族；两族都空才问 v5，且下一次取址从 v5 开始）、`PlaybackRequestSignatureTest`（两族各自的头集合，以及换族后确实按另一族的形态发出去）。
+
+真机侧仍未验收：需要装机看「这一刻 v5 空、旧族给结果」时是否一次就播出来。
+
 ## 下一次
 
 「播不了」不止这一类。取址空正文、选不出可解码的档、业务码非 0、目录也空，是四类不同故障，分流与各自的路线写在 [PLAYBACK_DIAGNOSIS.md](PLAYBACK_DIAGNOSIS.md)。

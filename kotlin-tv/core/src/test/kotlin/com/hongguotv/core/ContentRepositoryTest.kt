@@ -130,7 +130,17 @@ class ContentRepositoryTest {
         assertThrows(PlaybackLoginRequiredException::class.java) { empty.stream("123") }
         // 正文非空、也读得出结构，但里面没有这一集的模型时，说的是「没有给出可用的播放模型」，
         // 不冒充登录问题——那是空正文／业务码那一类才说的话。
-        val garbled=assertThrows(IOException::class.java) { repository { """{"code":0,"data":{}}""" }.stream("123") }
+        // 这条也要单独搭：共用的 repository() 辅助把 video_tab 固定成 100103，那是「这条接口拒绝」
+        // 的形态。取址第一条路现在是 video_tab，用它搭出来的最终说法会是那句拒绝，不是这里的形态。
+        val noModel=ContentRepository(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body("""{"code":0,"data":{}}""".toResponseBody()).build()
+            }.build(),
+            System::currentTimeMillis,
+            PlaybackDeviceSession { DeviceRegister.Registered("333", "444") },
+        )
+        val garbled=assertThrows(IOException::class.java) { noModel.stream("123") }
         assertTrue(garbled.message.orEmpty().contains("播放模型"))
     }
 

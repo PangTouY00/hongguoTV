@@ -493,13 +493,36 @@ class ContentRepository(
         return if(selected.quality>maxQuality) info.copy(quality=info.quality+"（兼容资源）") else info
     }
     /**
+     * 取址请求带的签名头族。
+     *
+     * 站方对这两族的放行会按时间整段翻转，两条都是路，不是二选一：
+     * - 2026-11-23 的四路对照：v5 三头回 22070 字节完整模型，旧族与不签名回 0 字节
+     *   （kotlin-tv/PLAYBACK_V5.md 的 2026-11-23 一节）。
+     * - 2026-12-02 晚同一形态的四路对照：旧族回 23067 字节完整模型，v5 三头、不签名、
+     *   v5 三头再补旧族头全部回 0 字节（tools/probes/PlaybackSignatureProbe.kt）。
+     *
+     * 所以两条都留着，先问哪一条由 [preferredFamilies] 按上一次实际给结果的那条排。
+     */
+    internal enum class SignatureFamily {
+        /** `x-khronos` / `x-helios` / `x-medusa`，正文摘要按空内容算。 */
+        V5,
+
+        /** `x-argus` / `x-ladon` / `x-khronos` + `x-ss-req-ticket`，由 [PlayerSigner] 真算，不带 medusa/helios/gorgon。 */
+        PLAYER,
+        ;
+
+        /** 日志里要写的就是这件事本身：这一条请求带的是哪一族。 */
+        val label: String get() = if (this == V5) "v5 签名头" else "旧族签名头"
+    }
+    /**
      * 取址请求的公共形态：签名器由**这份注册身份**构造并在同一会话里复用，
      * 于是 query 里的 `device_id` / `iid` 和 medusa 明文里的那一对始终一致（服务端按身份核对两者）。
      * 版本参数与 UA 换成播放器那一套（主仓库 2026-11-06 起同样如此），query 不再带 `ts`。
      *
      * 2026-11-11 起服务端进一步校验**真签名**：`Signer` 那套 `x-argus` 只是 `base64(时间戳)`，
      * 当时和占位的 `x-gorgon` 一起出现时请求被判不可信，直接回 HTTP 200 + 0 字节
-     * （详情、注册都正常，只有播放模型被静默丢弃）。
+     * （详情、注册都正常，只有播放模型被静默丢弃）。旧族形态因此用的是 [PlayerSigner] 真算的那一套，
+     * 不是 Signer 里那组占位头。
      *
      * 2026-11-23 起取址只带 v5 那一族：`x-khronos` / `x-helios` / `x-medusa`，正文摘要按空内容算，
      * 不带 `x-argus` / `x-ladon` / `x-gorgon`。依据是同一份新注册身份、同一个域名、同一份参数下
@@ -508,22 +531,30 @@ class ContentRepository(
      * v5 三头再额外补上 `argus`/`ladon` 仍然给数据——所以决定因素是**有没有 medusa/helios**，
      * 不是「多带一个头就被判伪造」。
      *
+     * 2026-12-02 晚这条「只带 v5」被同一形态的对照推翻（见 [SignatureFamily]）：那天上午 v5 给结果、
+     * 旧族全空，晚上正好反过来，同一份身份、同一个域名、同一份参数，只有签名头族不同。
+     * 「只带 v5」和「只带旧族」都是把一条时间窗当成了固定规律。现在按 [family] 两条都发得出。
+     *
      * 这里更正两条此前的记录：本函数曾按主仓库 tsukiyo-zero/hongguoTV 的说法把 medusa/helios
      * 称作「伪造痕迹」并停发（PR #51），也在更早的版本引用过 charlie901208/HGTV 的相反结论。
-     * 两次都只在一部分请求形态上成立；本次四路对照下，停发 medusa/helios 正是取址全空的原因。
+     * 两次都只在一部分请求形态上成立；2026-11-23 那次四路对照下，停发 medusa/helios 正是取址全空的原因。
      */
     private fun playbackRequest(
         base: String,
         identity: PlaybackDeviceSession.Profile,
         extra: Map<String, String> = emptyMap(),
         body: ByteArray? = null,
+        family: SignatureFamily = SignatureFamily.V5,
     ): Signer.Request {
         val profile = identity.values + mapOf(
             "version_code" to "73932", "manifest_version_code" to "73932",
             "update_version_code" to "73932", "pv_player" to "73932",
             "version_name" to "7.3.9.32",
         )
-        val signed = identity.signer(clock, profile).signPlayback(base, profile + extra, body, now = clock())
+        val signed = when (family) {
+            SignatureFamily.V5 -> identity.signer(clock, profile).signPlayback(base, profile + extra, body, now = clock())
+            SignatureFamily.PLAYER -> identity.playerSigner(clock, profile).signPlayback(base, profile + extra, body, now = clock())
+        }
         // v5 形态下 Signer 已经把签名头收窄成 x-khronos / x-helios / x-medusa。这里再把旧族和
         // 播放器会话的杂头清掉。
         //
@@ -536,7 +567,27 @@ class ContentRepository(
             "x-argus", "x-ladon", "x-gorgon", "x-medias", "x-tt-dt",
             "x-ss-req-ticket", "x-xs-from-web", "sdk-version",
         )
-        val kept = signed.headers.filterKeys { it.lowercase() !in dropped }
+        val kept = when (family) {
+            SignatureFamily.V5 -> signed.headers.filterKeys { it.lowercase() !in dropped }
+            // 旧族形态照 2026-12-02 实测给数据的那一路：Signer 生成的头里去掉 x-gorgon 与
+            // medusa/helios（那一路没有这三条），再把 PlayerSigner 真算的 x-argus/x-ladon/x-khronos/
+            // x-ss-req-ticket 覆盖上去；sdk-version 与 x-xs-from-web 照原样留着，实测给数据的那一路带它们。
+            //
+            // UA 与 Accept 也在这一步改掉：text() 里签名头最后写入，调用方传的 App UA 会被签名器默认的
+            // 播放器 UA 覆盖掉，而 2026-12-02 实测给数据的那一路带的就是 App UA 与这条 Accept。
+            // 照给结果的那一路写，不拿「UA 不该是决定项」这种推断去换一次没测过的组合。
+            SignatureFamily.PLAYER -> {
+                val query = signed.url.substringAfter('?', "")
+                val ticket = queryParam(query, "_rticket")?.toLongOrNull() ?: clock()
+                val playerDropped = setOf("x-gorgon", "x-helios", "x-medusa", "x-medias", "x-tt-dt")
+                signed.headers.filterKeys { it.lowercase() !in playerDropped } +
+                    PlayerSigner.headers(query, body, ts = ticket / 1000, ticket = ticket) +
+                    mapOf(
+                        "User-Agent" to VendorConstants.APP_UA,
+                        "Accept" to "application/json; charset=utf-8",
+                    )
+            }
+        }
         return signed.copy(headers = kept)
     }
     /**
@@ -674,32 +725,60 @@ class ContentRepository(
     }
     /** 取到的清晰度来自哪条请求、那条请求实际带没带账号 Cookie。日志要写的是这两件事本身。 */
     private class ResolvedLadder(val ladder: StreamLadder, val origin: String, val withAccountCookie: Boolean)
+    /** video_tab 这一条给结果时用的是哪一族签名头。两族都留着，日志要分得清是哪一条给的结果。 */
+    private class ResolvedTab(val ladder: StreamLadder, val family: SignatureFamily)
     /**
-     * 取址顺序。
+     * 先问哪一条取址路。
      *
-     * 2026-12-02 起先走 v5 那条（[v5Ladder]）：站方这几天把 `GET video_tab` 整段封锁——三种域名、
-     * 新旧版本号、新旧 UA、带不带 Cookie 全部 HTTP 200 + 0 字节，而同一台机器上同一条 v5 POST 每次都给五档
-     * （对照与判读见 kotlin-tv/PLAYBACK_V5.md 的 2026-12-02 一节）。把 video_tab 放在第一位等于每次取址
-     * 先付三条空请求和一整轮身份配额，才轮到那条本来能用的。
+     * 站方对 v5 与旧族的放行按时间整段翻转（见 [SignatureFamily]）：2026-12-02 上午 v5 给结果、
+     * video_tab 三条入口全空，当晚同一台机器、同一份代码、同一份参数下正好反过来。
+     * 把任何一条硬编码成「先」，在另一半时间里就是每次取址先付一轮空请求才轮到能用的那条——
+     * 上午按「v5 先」改过一次，当晚那条就不成立了。
      *
-     * video_tab 与带账号的 POST 仍保留在后面：站方对播放模型的放行按时间窗波动，哪天 v5 不给结果时它们还是路。
+     * 所以这里不猜：照上一次实际给结果的那条排。会话内第一次取址用实测默认
+     * （2026-12-02 晚：video_tab 旧族给五档、v5 三条写法全空），之后哪条给得出结果就先问哪条。
+     * 不跨进程持久化——重启后多付一轮，换回的是不用把一条时间窗写进代码。
      */
+    @Volatile private var tabFirst: Boolean = true
+    @Volatile private var preferredFamily: SignatureFamily = SignatureFamily.PLAYER
+    private fun preferredFamilies(): List<SignatureFamily> =
+        listOf(preferredFamily) + SignatureFamily.values().filter { it != preferredFamily }
     private fun resolveLadder(id: String, withAccount: Boolean, allowV5: Boolean): Pair<ResolvedLadder?, IOException?> {
         var firstError: IOException? = null
-        if (allowV5) {
+        fun tryTab(): Pair<ResolvedLadder?, IOException?> {
+            val (tab, tabError) = tabLadder(id, withAccount)
+            tab?.let {
+                tabFirst = true
+                return ResolvedLadder(
+                    it.ladder,
+                    "清晰度来自 video_tab（${if (withAccount) "带" else "不带"}账号 Cookie，${it.family.label}）",
+                    withAccount,
+                ) to null
+            }
+            return null to tabError
+        }
+        fun tryV5(): Pair<ResolvedLadder?, IOException?> {
             val (ladder, error) = v5Ladder(id)
             ladder?.let {
-                return ResolvedLadder(it, "清晰度来自 v5 那条（这条请求不带任何 Cookie）", false) to null
+                tabFirst = false
+                return ResolvedLadder(ladder, "清晰度来自 v5 那条（这条请求不带任何 Cookie）", false) to null
             }
-            firstError = error
+            return null to error
         }
-        val (tab, tabError) = tabLadder(id, withAccount)
-        tab?.let {
-            return ResolvedLadder(it, "清晰度来自 video_tab（${if (withAccount) "带" else "不带"}账号 Cookie）", withAccount) to null
+        val stages = mutableListOf({ tryTab() })
+        if (allowV5) {
+            if (tabFirst) stages.add({ tryV5() }) else stages.add(0, { tryV5() })
+        }
+        for (stage in stages) {
+            val (resolved, error) = stage()
+            resolved?.let { return it to null }
+            // 三条接口都不给结果时留下第一条那个错误：后面读缓存失败时报的是它，
+            // 不是最后那条兜底请求的错误。
+            if (firstError == null) firstError = error
         }
         val post = if (withAccount) postVideoModel(id, withAccount) else null
-        post?.let { return ResolvedLadder(it, "清晰度来自 POST video_model（带账号 Cookie）", true) to (firstError ?: tabError) }
-        return null to (firstError ?: tabError)
+        post?.let { return ResolvedLadder(it, "清晰度来自 POST video_model（带账号 Cookie）", true) to firstError }
+        return null to firstError
     }
     /** 取址被服务端拒（网络失败不算）：未登录时这就是「需要登录」的信号。 */
     private fun addressRefusal(error: IOException) =
@@ -796,8 +875,37 @@ class ContentRepository(
      *
      * `compatible=true` 就是官方播放器对厂商私有编码的那条兼容请求（`codec_type=0` +
      * `force_codec=h264`）。参数不保证一定回 h264，取到之后仍按实际下发的 codec 选档。
+     *
+     * 签名头族按 [preferredFamily] 先问上一次给结果的那一族；那一族把三条入口撞完仍回空时，
+     * 换另一族从最健康的入口再问一遍。站方对两族的放行按时间整段翻转（见 [SignatureFamily]），
+     * 只带其中一族时另一半时间每次都撞空。两条族用的是同一份域名快照，冷却不让第二条族跳过某条
+     * 入口——回空可能是这一族不被放行，不一定是这条入口不通。
      */
-    private fun tabLadder(id: String, withAccount: Boolean, compatible: Boolean = false): Pair<StreamLadder?, IOException?> {
+    private fun tabLadder(id: String, withAccount: Boolean, compatible: Boolean = false): Pair<ResolvedTab?, IOException?> {
+        // 兼容请求是额外的一次补充尝试（它自己带冷却），不值得为它把三条入口各问一遍，
+        // 所以只问当前最健康的那一条。
+        val hosts = if (compatible) playbackHosts(clock()).take(1) else playbackHosts(clock())
+        var last: IOException? = null
+        for (family in preferredFamilies()) {
+            val (ladder, error) = tabLadder(id, withAccount, compatible, family, hosts)
+            if (ladder != null) {
+                preferredFamily = family
+                return ResolvedTab(ladder, family) to null
+            }
+            last = error ?: last
+            // 只有「回空」才换族。业务码非 0（110001、100103）是账号侧的拒绝，换一族同样被拒，
+            // 未登录时不该为它多付三条入口。
+            if (error != null && !playbackPathSwitchable(error)) break
+        }
+        return null to last
+    }
+    private fun tabLadder(
+        id: String,
+        withAccount: Boolean,
+        compatible: Boolean,
+        family: SignatureFamily,
+        hosts: List<String>,
+    ): Pair<StreamLadder?, IOException?> {
         val identity=playbackSession.profile(http)
         val params=linkedMapOf(
             "video_id" to id,"video_id_type" to "0","device_level" to "1",
@@ -806,14 +914,15 @@ class ContentRepository(
         )
         if(compatible) { params["codec_type"]="0"; params["force_codec"]="h264" }
         // 这个接口和搜索、推荐一样要签名头。不带签名的请求自 2026-11-05 起一律回 HTTP 200 + 0 字节。
-        // 2026-11-23 起照主仓库做：候选域名按健康度轮换（[playbackHosts]），一条回空就冷却它、换下一条，
-        // 不再对同一条域名反复撞空响应；全部失败时把最后那个错误照原样抛出去，上层还要靠它区分
-        // 「需要登录」与「网络不通」。兼容请求是额外的一次补充尝试（它自己带冷却），不值得为它
-        // 把三条入口各问一遍，所以只问当前最健康的那一条。
+        // 候选域名按健康度轮换（[playbackHosts]），一条回空就冷却它、换下一条，不再对同一条域名
+        // 反复撞空响应；这一族撞完三条入口时把最后那个错误照原样带出去，上层还要靠它区分
+        // 「需要登录」与「网络不通」。
         var last: IOException? = null
-        for (host in if (compatible) playbackHosts(clock()).take(1) else playbackHosts(clock())) {
+        for (host in hosts) {
             val tag = PlayRetryPlan.tag(host)
-            val signed = playbackRequest("https://$host/reading/bookapi/video_tab/multi_video_model/v1/", identity, params)
+            val signed = playbackRequest(
+                "https://$host/reading/bookapi/video_tab/multi_video_model/v1/", identity, params, family = family,
+            )
             // 实测给数据的那一路用的是 App 的 UA（不是播放器 UA），这里把它固定下来，
             // 不让它落到 text() 的默认值上。
             val headers = linkedMapOf<String, String>("User-Agent" to VendorConstants.APP_UA)
@@ -825,17 +934,19 @@ class ContentRepository(
                 val json = runCatching { JSONObject(body) }.getOrNull() ?: throw IOException("播放接口返回了无法解析的数据")
                 val code = json.optInt("code", -1)
                 if (code != 0) throw playbackCodeError(code)
-                val models = json.optJSONObject("data")?.optJSONObject("video_model_data") ?: throw IOException("播放信息为空")
+                // 正文读得出结构、里面却没有这一集的模型：说的是「没有给出可用的播放模型」
+                // （[PlaybackNoModelException]），不冒充空正文／登录问题——三条取址路对这种情况的说法必须一致。
+                val models = json.optJSONObject("data")?.optJSONObject("video_model_data") ?: throw PlaybackNoModelException()
                 val entry = models.optJSONObject(id)
                     ?: models.keys().asSequence().mapNotNull { models.optJSONObject(it) }.firstOrNull()
-                    ?: throw IOException("播放信息为空")
-                val raw = entry.opt("video_model") ?: throw IOException("播放信息为空")
+                    ?: throw PlaybackNoModelException()
+                val raw = entry.opt("video_model") ?: throw PlaybackNoModelException()
                 val model = if (raw is JSONObject) raw else runCatching { JSONObject(raw.toString()) }.getOrNull()
                     ?: throw IOException("播放信息格式已变化")
                 val ladder = ladderFromModel(model)
                 if (ladder == null) {
                     playbackHostFailed(host, clock(), empty = true)
-                    reportPlaybackAttempt(0, withAccount, "video_tab $tag 没有给出清晰度")
+                    reportPlaybackAttempt(0, withAccount, "video_tab $tag 没有给出清晰度（这条带的是${family.label}）")
                     last = IOException("播放信息没有可用资源")
                     continue
                 }
@@ -844,12 +955,12 @@ class ContentRepository(
             } catch (error: IOException) {
                 val empty = error is EmptyPlaybackResponseException || error is EmptyContentException
                 playbackHostFailed(host, clock(), empty = empty)
-                reportPlaybackAttempt(0, withAccount, "video_tab $tag 失败 ${describeError(error)}")
+                reportPlaybackAttempt(0, withAccount, "video_tab $tag 失败 ${describeError(error)}（这条带的是${family.label}）")
                 last = error
             }
         }
-        // 三条入口都不给结果时不抛：调用方还要试后面的两条接口。最后那个错误照原样带出去，
-        // 上层靠它区分「需要登录」与「网络不通」。
+        // 这一族把三条入口都撞完也不抛：调用方还要换另一族、再试后面的接口。最后那个错误照原样
+        // 带出去，上层靠它区分「需要登录」与「网络不通」。
         return null to (last ?: IOException("播放信息为空"))
     }
     /**
@@ -924,7 +1035,8 @@ class ContentRepository(
             reportPlaybackAttempt(0,withAccount,"全档私有编码 → 兼容请求刚失败过，这一轮不再问")
             return null
         }
-        val (alternative, alternativeError) = tabLadder(id, withAccount, compatible = true)
+        val (resolved, alternativeError) = tabLadder(id, withAccount, compatible = true)
+        val alternative = resolved?.ladder
         if (alternativeError != null) {
             compatibleRetryBlockedUntil=clock()+compatibleRetryCooldownMs
             reportPlaybackAttempt(0,withAccount,"全档私有编码，兼容请求失败 ${describeError(alternativeError)}")

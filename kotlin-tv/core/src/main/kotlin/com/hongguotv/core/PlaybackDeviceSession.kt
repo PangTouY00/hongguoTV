@@ -55,6 +55,22 @@ class PlaybackDeviceSession(
         @Synchronized
         fun signer(clock: () -> Long, values: Map<String,String>): Signer =
             playbackSigner ?: Signer(clock,values,mobileV5 = true).also { playbackSigner=it }
+
+        /**
+         * 旧族形态（`x-argus` / `x-ladon` / `x-khronos`，由 [PlayerSigner] 真算）的签名器，
+         * 与 [signer] 共用同一份注册身份。
+         *
+         * 上面那段 2026-11-23 的结论只在那段时间成立。2026-12-02 晚同一份新注册身份、同一个域名、
+         * 同一份参数、只换签名头族的四路对照（tools/probes/PlaybackSignatureProbe.kt）结果正好相反：
+         * 旧族回 HTTP 200 + 23067 字节完整模型，v5 三头回 0 字节，不签名回 0 字节，
+         * v5 三头再补上旧族头仍然 0 字节。站方对这两族的放行按时间翻转，所以两条都得留着，
+         * 不是二选一；哪一条先问由 ContentRepository 按上一次实际给结果的那条排。
+         */
+        private var playerSigner: Signer?=null
+
+        @Synchronized
+        fun playerSigner(clock: () -> Long, values: Map<String,String>): Signer =
+            playerSigner ?: Signer(clock,values,mobileV5 = false).also { playerSigner=it }
     }
 
     private val cdid=UUID.randomUUID().toString()
