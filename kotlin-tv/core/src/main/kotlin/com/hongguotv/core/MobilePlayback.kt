@@ -33,7 +33,16 @@ internal object MobilePlayback {
      * 上游 N3urda/hongguoTV 的 `PlayerSource.PHOENIX_URL` 保留的也是这条写法。
      */
     internal const val FALLBACK_PATH = "/novel/player/multi_video_model/v1/"
-    private const val HOST = "https://api5-normal-sinfonlinea.fqnovel.com"
+    /**
+     * 站方 App 自己在用的另一条写法：带 `preload` 场景段、挂在 reading.snssdk.com。
+     *
+     * 2026-12-02 实测（`.toolchain/probe/CurrentAppProbe.kt`、`VersionGateProbe.kt`）：站方这几天把
+     * `GET video_tab` 整段封锁——三种域名、新旧版本号、新旧 UA、带不带 Cookie 全部 HTTP 200 + 0 字节；
+     * 这条与 [PRIMARY_PATH] 在同一次对照里每次都回 code=0 与五档模型。
+     */
+    internal const val PRELOAD_HOST = "https://reading.snssdk.com"
+    internal const val PRELOAD_PATH = "/novel/player/multi_video_model/preload/v1"
+    internal const val HOST = "https://api5-normal-sinfonlinea.fqnovel.com"
 
     private val v5Signer = Signer(mobileV5 = true)
     val signer = MobilePlaybackSigner { url, body, _ ->
@@ -44,10 +53,14 @@ internal object MobilePlayback {
         MobileSignedRequest(request.url, request.headers)
     }
 
-    /** `path` 决定用哪一条取址写法，正文与签名两种写法完全相同。 */
+    /**
+     * `path` 决定用哪一条取址写法；域名与正文里的 `dr_scene` 跟着写法一起走。
+     * 2026-12-02 的对照里 [PRELOAD_PATH] 只在带 `preload` 场景段的正文下给模型，
+     * 签名与其余正文各写法完全相同。
+     */
     @JvmOverloads fun model(id: String, device: Map<String, String>, http: OkHttpClient,
                signer: MobilePlaybackSigner, now: Long,
-               path: String = PRIMARY_PATH): JSONObject {
+               path: String = PRIMARY_PATH, host: String = HOST, scene: String = "player"): JSONObject {
         require(id.matches(Regex("[0-9]{1,30}")))
         RequestScope.ensureActive()
         // `manifest_version_code` 是这条接口的必需参数：2026-11-24 在 Debian 上用官方 7.4.5.32 的抓包
@@ -63,9 +76,9 @@ internal object MobilePlayback {
             "device_type" to "PGT-AN10", "os_version" to "12", "update_version_code" to "74332",
             "iid" to device.getValue("iid"), "cdid" to device.getValue("cdid"),
             "device_id" to device.getValue("device_id"), "_rticket" to now.toString())
-        val url = (HOST + path).toHttpUrl().newBuilder().apply { query.forEach { (k,v) -> addQueryParameter(k,v) } }.build()
+        val url = (host + path).toHttpUrl().newBuilder().apply { query.forEach { (k,v) -> addQueryParameter(k,v) } }.build()
         // 电视使用系统解码器，以等级 1 协商兼容资源；仍需按返回的实际编码过滤。
-        val payload = JSONObject("""{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"player"}""")
+        val payload = JSONObject("""{"biz_param":{"detail_page_version":0,"device_level":1,"disable_digg_stat":false,"disable_video_relate_book":false,"need_all_video_definition":true,"need_mp4_align":false,"use_os_player":false,"use_server_dns":false,"video_platform":1024},"mixed_video_id_map":{"1004":["$id"]},"dr_scene":"$scene"}""")
         val output = ByteArrayOutputStream()
         GZIPOutputStream(output).use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         val bytes = output.toByteArray()
@@ -95,16 +108,18 @@ internal object MobilePlayback {
             }
             val code = root.optInt("Code", root.optInt("code", 0))
             if (code != 0) throw IOException("播放接口暂不可用（错误码 $code）")
-            val data = root.optJSONObject("data") ?: throw IOException("播放信息为空")
+            val data = root.optJSONObject("data") ?: throw PlaybackNoModelException()
             val entries = data.optJSONObject("1004") ?: data
             val raw = entries.optJSONObject(id)?.opt("video_model")
             val model = when (raw) {
                 is JSONObject -> raw
                 is String -> runCatching { JSONObject(raw) }.getOrNull()
                 else -> null
-            } ?: throw IOException("播放信息未包含指定剧集")
+            // 响应读得出结构、里面却没有这一集可用的模型：统一报成 [PlaybackNoModelException]。
+            // 它既不是「空响应」也不是业务码拒绝，上层不会拿它去说「去登录」。
+            } ?: throw PlaybackNoModelException()
             if ((model.optJSONArray("video_list")?.length() ?: 0) == 0 && !model.has("fallback_api"))
-                throw IOException("播放信息没有可用资源")
+                throw PlaybackNoModelException()
             JSONObject().put("video_model", model)
         }
     }

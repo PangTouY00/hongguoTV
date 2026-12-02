@@ -99,6 +99,44 @@
 
 真机播放尚未验收：本机只验证到「取到五档与真实 `main_url`」。
 
+## 2026-12-02：取址顺序反过来，v5 那条改成第一条
+
+装机日志（0.1.30，2026-12-02 15:42，同一集反复播不出）的形状是固定的：
+
+```
+取址第1轮 新注册身份 账号Cookie=带 → video_tab b/hl/lf 失败 EmptyContentException（HTTP 200，0 字节）
+取址第1轮 → 当前取址写法没有结果 EmptyPlaybackResponseException → 换 /novel/player/multi_video_model/v1/
+取址第1轮 → v5 取址失败 EmptyPlaybackResponseException
+取址第2轮 新注册身份 账号Cookie=不带 → 同样的形状，再来一遍
+```
+
+本机当天用只依赖标准库与 core 源码的探针逐项对照（同一台手机、同一网络、同一集号、新注册匿名身份）：
+
+| 请求 | 结果 |
+| --- | --- |
+| `GET video_tab`，三个域名 | 全部 `HTTP 200 + 0 字节` |
+| 同一条 video_tab，换成 7.4.5.32 与站方现行 UA | 仍然全空 |
+| 同一条 video_tab，带 / 不带注册下发的设备 Cookie | 仍然全空 |
+| `POST …/player/v1`（我们的参数形态，v5 签名） | 每次 `code=0`，16043 字节，**五档，最高 1920×1080** |
+| `POST …/preload/v1` @ reading.snssdk.com（站方 App 自己在用的写法） | 同样每次五档 |
+| 先撞一条 video_tab、再走上面那条 POST | POST 仍然给五档——被拒的 video_tab 不污染这份身份 |
+| 把 App 的整条取址链（`ContentRepository.streamLadder`，含换身份四轮）搬到本机跑 | **4 部剧各取第一集，4/4 成功，全部含 1080×1920** |
+
+探针随这次改动一起收进仓库：[`tools/probes/OrderProbe.kt`](tools/probes/OrderProbe.kt)（顺序实验）、[`tools/probes/CookieProbe.kt`](tools/probes/CookieProbe.kt)（只换 Cookie 的单变量对照）、[`tools/probes/VersionGateProbe.kt`](tools/probes/VersionGateProbe.kt) 与 [`tools/probes/CurrentAppProbe.kt`](tools/probes/CurrentAppProbe.kt)（上报形态对照）、[`tools/probes/AppPathProbe.kt`](tools/probes/AppPathProbe.kt)（把 App 的整条取址链搬到本机跑）。
+
+判读：签名、Cookie、身份污染、参数形态都不是变量——同一条 POST 在同一次对照里每次都给五档，App 的取址代码搬到本机也是 4/4 成功。差别只在**顺序**：`video_tab` 排在我们第一位，站方这几天把它整段封锁，于是每次取址都要先付三条空请求、一整轮身份配额，才轮到那条本来每次都给结果的 POST。装机上那两条 v5 当时也回空、本机同一时刻它们给五档，这一处差别没有定位到（站方对播放模型的放行按时间窗波动，上游 12-01/12-02 也在连续处理同一类空响应：PR #168 与 a42f9e7a）。
+
+改法（`fix-playback-address-order`）：
+
+- `resolveLadder` 先走 `v5Ladder`，它给不出结果才按健康度轮换 `video_tab` 三条入口，再是带账号的 `POST video_model`。`video_tab` 与带账号那条保留在后面——放行按时间窗波动，哪天 v5 不给结果时它们仍然是路。
+- `v5Ladder` 自己带三条写法并按顺序当场切换：`player/v1` → `preload/v1`（挂在 `reading.snssdk.com`，正文里的 `dr_scene` 跟着换成 `preload`）→ `multi_video_model/v1/`。三条用同一份设备身份与同一份正文。
+- 新增 `PlaybackNoModelException`：响应读得出结构、里面却没有这一集可用的模型。它不算 `addressRefusal` 那种「服务端拒绝了这个身份」，所以未登录时不会被说成「去登录」；空正文与业务码非 0 仍然照旧。
+- 备用读取也不给结果时，抛的是第一条（v5）那个错误——那才是用户实际先撞的一条请求；备用那条自己给出业务码时照旧抛它。
+
+回归测试是 `PlaybackPathFallbackTest`：v5 成功时不多问任何一条 video_tab；`player/v1` 回空时当场换 `preload/v1` 并把「换到哪一条」写进日志；v5 三条写法都空时三条入口按顺序各试一次；匿名全被拒时仍报「需要登录」。
+
+真机播放仍未验收：本机只验证到「取到五档与真实 `main_url`」。
+
 ## 下一次
 
 「播不了」不止这一类。取址空正文、选不出可解码的档、业务码非 0、目录也空，是四类不同故障，分流与各自的路线写在 [PLAYBACK_DIAGNOSIS.md](PLAYBACK_DIAGNOSIS.md)。
