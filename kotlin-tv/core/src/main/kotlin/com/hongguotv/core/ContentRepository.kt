@@ -124,6 +124,12 @@ class EmptyPlaybackResponseException: IOException("播放接口暂时返回空�
  * 所以它只在已登录时按可重试处理，未登录时直接报成 [PlaybackLoginRequiredException]。
  */
 class PlaybackRejectedException(val code: Int): IOException("播放接口暂不可用（错误码 $code）")
+/**
+ * 响应不是空的、参数与签名也都对，但里面读不出这一集的播放模型。
+ * 它不算 [addressRefusal] 那种「服务端拒绝了这个身份」：那种形态在未登录时报的是「去登录」，
+ * 这种是响应形状不对，报出来的就是它自己。
+ */
+class PlaybackNoModelException: IOException("播放接口没有给出可用的播放模型")
 /** 取址接口不接受匿名请求：未登录时每一集都被回 110001，登录后同一集立刻取到清晰度。 */
 class PlaybackLoginRequiredException: IOException("播放需要登录红果账号")
 /** A board page never recovered; [partial] holds the rows that did load, labelled by pagesRead. */
@@ -613,8 +619,8 @@ class ContentRepository(
             // 带账号那轮失败再退回匿名，账号凭据失效时不至于整条路都走不通。
             val withAccount=account.isNotBlank() && round==0
             try {
-                // 顺序见 [resolveLadder]：2026-11-23 起先走 video_tab GET（跨域名轮换、按健康度选路），
-                // 再是带账号的 POST video_model，最后才是 2026-11-16 加的 v5 那条（见 kotlin-tv/PLAYBACK_V5.md）。
+                // 顺序见 [resolveLadder]：2026-12-02 起先走 v5 那条（含它自己的三条写法），
+                // 它给不出结果才试 video_tab GET，再是带账号的 POST video_model。
                 val (resolved, firstError)=resolveLadder(id,withAccount,allowV5)
                 if(resolved!=null) {
                     val compatible=compatibleLadder(id,withAccount,resolved.ladder)
@@ -627,7 +633,7 @@ class ContentRepository(
                     reportPlaybackAttempt(round,resolved.withAccountCookie,"取址成功：${resolved.origin}")
                     return resolved.ladder
                 }
-                // 三条接口都不给结果时留下第一条（video_tab）那个错误：后面读缓存失败时报的是它，
+                // 三条接口都不给结果时留下第一条（v5）那个错误：后面读缓存失败时报的是它，
                 // 不是最后那条兜底请求的错误。
                 if(firstError!=null) tabError=firstError
                 reportPlaybackAttempt(round,withAccount,"没有清晰度")
@@ -656,9 +662,10 @@ class ContentRepository(
             // 两个取址接口都不接受匿名请求（实测新接口回 110001、旧接口回空 body）：
             // 这时该说的是「去登录」，不是「暂时取不到」。
             if(anonymousRejected && addressRefusal(error)) throw PlaybackLoginRequiredException()
-            // 旧接口常态只有空 body，那种情况下新接口的错误码更有信息量；其它错误照旧抛。
-            if(error is EmptyContentException && tabError!=null) {
-                // 换掉抛出的异常可以，把旧接口那条丢掉就分不清「两个接口都空」和「只有新接口空」了。
+            // 备用接口也没给结果时，报的是第一条（v5）那个错误——那才是用户实际先撞的一条请求。
+            // 备用接口自己给出更具体的拒绝（业务码那一类）时照旧抛它，不拿它换掉更有信息量的错误。
+            if(tabError!=null && (error is EmptyContentException || !addressRefusal(error))) {
+                // 换掉抛出的异常可以，把备用接口那条丢掉就分不清「两条都空」和「只有备用那条空」了。
                 onPlaybackAttempt("备用接口同样失败 → ${describeError(error)}")
                 throw tabError
             }
@@ -668,20 +675,31 @@ class ContentRepository(
     /** 取到的清晰度来自哪条请求、那条请求实际带没带账号 Cookie。日志要写的是这两件事本身。 */
     private class ResolvedLadder(val ladder: StreamLadder, val origin: String, val withAccountCookie: Boolean)
     /**
-     * 取址顺序，2026-11-23 起照主仓库：先 video_tab GET（跨域名轮换、按健康度选路），
-     * 它给不出结果才试带账号的 POST video_model，最后才是本仓库 2026-11-16 加的 v5 那条，保留作后备。
+     * 取址顺序。
+     *
+     * 2026-12-02 起先走 v5 那条（[v5Ladder]）：站方这几天把 `GET video_tab` 整段封锁——三种域名、
+     * 新旧版本号、新旧 UA、带不带 Cookie 全部 HTTP 200 + 0 字节，而同一台机器上同一条 v5 POST 每次都给五档
+     * （对照与判读见 kotlin-tv/PLAYBACK_V5.md 的 2026-12-02 一节）。把 video_tab 放在第一位等于每次取址
+     * 先付三条空请求和一整轮身份配额，才轮到那条本来能用的。
+     *
+     * video_tab 与带账号的 POST 仍保留在后面：站方对播放模型的放行按时间窗波动，哪天 v5 不给结果时它们还是路。
      */
     private fun resolveLadder(id: String, withAccount: Boolean, allowV5: Boolean): Pair<ResolvedLadder?, IOException?> {
+        var firstError: IOException? = null
+        if (allowV5) {
+            val (ladder, error) = v5Ladder(id)
+            ladder?.let {
+                return ResolvedLadder(it, "清晰度来自 v5 那条（这条请求不带任何 Cookie）", false) to null
+            }
+            firstError = error
+        }
         val (tab, tabError) = tabLadder(id, withAccount)
         tab?.let {
             return ResolvedLadder(it, "清晰度来自 video_tab（${if (withAccount) "带" else "不带"}账号 Cookie）", withAccount) to null
         }
         val post = if (withAccount) postVideoModel(id, withAccount) else null
-        post?.let { return ResolvedLadder(it, "清晰度来自 POST video_model（带账号 Cookie）", true) to tabError }
-        if (allowV5) v5Ladder(id)?.let {
-            return ResolvedLadder(it, "清晰度来自 v5 那条（这条请求不带任何 Cookie）", false) to tabError
-        }
-        return null to tabError
+        post?.let { return ResolvedLadder(it, "清晰度来自 POST video_model（带账号 Cookie）", true) to (firstError ?: tabError) }
+        return null to (firstError ?: tabError)
     }
     /** 取址被服务端拒（网络失败不算）：未登录时这就是「需要登录」的信号。 */
     private fun addressRefusal(error: IOException) =
@@ -714,44 +732,50 @@ class ContentRepository(
      * 旧签名回 HTTP 200 + 0 字节，这套签名回完整模型。它不需要账号 Cookie，所以匿名也能取到。
      * 请求里的设备身份仍来自我们自己的注册会话，只有版本号与机型是协议常量。
      *
-     * 这条写法挂掉时（空正文、5xx、连接失败）当场换 [MobilePlayback.FALLBACK_PATH] 再要一次：
-     * 2026-11-17 的对照里同一份签名与同一个正文只有那条写法回数据（见 kotlin-tv/PLAYBACK_V5.md）。
-     * 两条用的是同一份设备身份、同一份正文，只有 path 不同；业务码非 0 与响应结构不对不算「挂了」，
-     * 换写法不会改变结果，不为此多花一次请求。
+     * 2026-12-02 起它是取址的第一条（见 [resolveLadder]）：站方这几天把 `GET video_tab` 整段封锁，
+     * 这条与它挂着的 [MobilePlayback.PRELOAD_PATH] 那条在同一次对照里每次都回五档。
+     * 一条写法挂掉时（空正文、5xx、连接失败）当场换下一条写法再要一次，三条写法用的是同一份
+     * 设备身份与同一份正文，只有 path、域名和正文里的场景段不同；业务码非 0 与响应结构不对不算
+     * 「挂了」，换写法不会改变结果，不为此多花一次请求。
      */
-    private fun v5Ladder(id: String): StreamLadder? {
+    private fun v5Ladder(id: String): Pair<StreamLadder?, IOException?> {
         val identity = playbackSession.profile(http)
-        val paths = listOf(MobilePlayback.PRIMARY_PATH, MobilePlayback.FALLBACK_PATH)
-        for ((index, path) in paths.withIndex()) {
+        val routes = listOf(
+            Triple(MobilePlayback.HOST, MobilePlayback.PRIMARY_PATH, "player"),
+            Triple(MobilePlayback.PRELOAD_HOST, MobilePlayback.PRELOAD_PATH, "preload"),
+            Triple(MobilePlayback.HOST, MobilePlayback.FALLBACK_PATH, "player"),
+        )
+        for ((index, route) in routes.withIndex()) {
             val entry = try {
-                MobilePlayback.model(id, identity.values, http, MobilePlayback.signer, clock(), path)
+                MobilePlayback.model(id, identity.values, http, MobilePlayback.signer, clock(),
+                    route.second, route.first, route.third)
             } catch (error: IOException) {
-                if (!playbackPathSwitchable(error) || index == 1) {
+                if (!playbackPathSwitchable(error) || index == routes.lastIndex) {
                     reportPlaybackAttempt(0, false, "v5 取址失败 ${describeError(error)}")
-                    return null
+                    return null to error
                 }
                 // 这一行要写的是「换到哪一条写法」，不是刚失败的那一条。
-                reportPlaybackAttempt(0, false, "当前取址写法没有结果 ${describeError(error)} → 换 ${paths[index + 1]}")
+                reportPlaybackAttempt(0, false, "当前取址写法没有结果 ${describeError(error)} → 换 ${routes[index + 1].second}")
                 continue
             }
-            val model = modelOf(entry.opt("video_model")) ?: return null
+            val model = modelOf(entry.opt("video_model")) ?: return null to PlaybackNoModelException()
             ladderFromModel(model)?.let {
                 // 当前写法成功时不再单独报一行「成功」：调用方那一条会写清最终用的是哪条请求、
                 // 那条请求带没带账号 Cookie。换到备用写法这件事要留着——它不是故障，
                 // 但没人写下来就会被当成新的故障（见 kotlin-tv/PLAYBACK_V5.md）。
                 if (index != 0) reportPlaybackAttempt(0, false, "v5 取址成功（备用写法）")
-                return it
+                return it to null
             }
             // 模型没带内联清晰度时照旧走 fallback_api，不把 v5 成功取到模型当成没有结果。
-            val fallback = fallbackUrl(model) ?: return null
+            val fallback = fallbackUrl(model) ?: return null to PlaybackNoModelException()
             val ladder = try { ladderFromFallbackApi(fallback) } catch (error: IOException) {
                 reportPlaybackAttempt(0, false, "v5 只给出备用地址，读取失败 ${describeError(error)}")
-                return null
+                return null to error
             }
             reportPlaybackAttempt(0, false, "v5 取址成功（备用地址）")
-            return ladder
+            return ladder to null
         }
-        return null
+        return null to PlaybackNoModelException()
     }
     /**
      * 「这条写法挂了」的判定：服务端没给出结果，或请求根本没到服务端——换一条写法才有意义的情况。

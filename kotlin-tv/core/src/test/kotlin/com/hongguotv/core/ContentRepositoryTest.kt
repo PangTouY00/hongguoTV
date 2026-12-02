@@ -128,9 +128,10 @@ class ContentRepositoryTest {
             PlaybackDeviceSession { DeviceRegister.Registered("333", "444") },
         )
         assertThrows(PlaybackLoginRequiredException::class.java) { empty.stream("123") }
-        // 正文非空却什么都读不出来时，说的仍是「空响应／暂不可用」那一类，不冒充登录问题。
-        val garbled=assertThrows(IOException::class.java) { repository { "   " }.stream("123") }
-        assertTrue(garbled.message.orEmpty().contains("空响应") || garbled.message.orEmpty().contains("暂不可用"))
+        // 正文非空、也读得出结构，但里面没有这一集的模型时，说的是「没有给出可用的播放模型」，
+        // 不冒充登录问题——那是空正文／业务码那一类才说的话。
+        val garbled=assertThrows(IOException::class.java) { repository { """{"code":0,"data":{}}""" }.stream("123") }
+        assertTrue(garbled.message.orEmpty().contains("播放模型"))
     }
 
     private fun streamRepository(vararg variants: Triple<Int,String,String>) = repository { request ->
