@@ -184,8 +184,12 @@ class AppUpdater(private val activity: Activity, private val idle: () -> Boolean
         // ApplicationInfo.minSdkVersion is unavailable on API 23. The system installer
         // still enforces the APK's declared minimum there; retain all hash/signature checks.
         if (candidate.packageName != activity.packageName || version != update.versionCode || candidate.versionName != update.versionName || version <= BuildConfig.VERSION_CODE ||
-            (Build.VERSION.SDK_INT >= 24 && candidate.applicationInfo?.minSdkVersion != update.minSdk) || signers(installed).isEmpty() || signers(installed) != signers(candidate))
-            throw IOException("新版包名、版本或签名不匹配，已阻止安装")
+            (Build.VERSION.SDK_INT >= 24 && candidate.applicationInfo?.minSdkVersion != update.minSdk))
+            throw IOException("新版包名或版本不匹配，已阻止安装")
+        if (signers(installed).isEmpty()) throw IOException("读不到当前版本的签名，已阻止自动安装")
+        // 签名不同是系统安装器会直接拒绝的那种情况，只说「不匹配」用户不知道该做什么。
+        if (signers(installed) != signers(candidate))
+            throw IOException("新版与当前版本的签名不同，系统不允许覆盖安装：请先卸载当前版本，再安装这个新版")
     }
     private fun install() {
         val update = available ?: return
