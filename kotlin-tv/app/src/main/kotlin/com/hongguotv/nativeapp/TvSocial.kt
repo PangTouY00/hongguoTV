@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
 /** Owns only anonymous social reads. Playback and account writes are independent. */
 class TvSocial(private val activity: Activity,private val player: ()->Player?,private val identity: ()->Pair<String,String>?,
     private val readComments: (String,String,String)->JSONObject = AppCommentPages()::read,
-    private val readReviews: (String,String)->JSONObject = PublicComments(okhttp3.OkHttpClient())::read
+    private val readReviews: (String,String)->JSONObject = SeriesReviews()::read
 ) {
     private val emoji=CommentEmoji(activity)
     private val main=Handler(Looper.getMainLooper())
@@ -147,8 +147,8 @@ class TvSocial(private val activity: Activity,private val player: ()->Player?,pr
                             scroll.post { if(!disposed) scroll.scrollTo(0,previousScroll) }
                             more= !mode && page.getBoolean("hasMore")
                             if(more) { val next=page.getString("nextCursor");if(!cursors.add(next)) { more=false;status.text="游标重复，停止自动加载；可重新打开重试。" };cursor=next }
-                            status.text=if(mode) "官网节选 ${seen.size} 条 / 共 ${page.optLong("total")} 条" else "已加载 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
-                            load.text=if(more) "加载更多评论" else if(mode) "官网剧评节选已读完" else "已到末尾"
+                            status.text="已加载 ${seen.size} 条 / 共 ${page.optLong("total")} 条"
+                            load.text=if(more) "加载更多评论" else if(mode) "剧评已读完（最多显示 50 条）" else "已到末尾"
                         }
                     } catch(_: Exception) { main.post { if(!disposed && ticket==generation && batch==pageGeneration && mode==reviewMode) { busy=false;load.text="加载失败，按确认重试";status.text="保留已有评论，重试使用原游标" } } }
                 }

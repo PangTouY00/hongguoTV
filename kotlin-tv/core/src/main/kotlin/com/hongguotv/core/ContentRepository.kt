@@ -435,7 +435,68 @@ class ContentRepository(
         }
         throw IOException("相关作品暂时无法加载，请重试",failure)
     }
+    /**
+     * 剧集详情：元信息与全集分集。
+     *
+     * 2026-12-16 起站方把官网详情页 `/detail?series_id=` 连同播放器页 `/player/<series>/<episode>` 一起换成了客户端渲染。
+     * 未登录、没执行过页面里那份 `byted_acrawler` 反爬脚本（`_$jsvmprt` 字节码算出 `__ac_signature` 再 `location.reload()`）
+     * 的抓取只能拿到一份 72KB 的挑战页，里面没有 `_ROUTER_DATA`，界面上就是「暂时无法加载，请检查网络后重试。」
+     * 下面一行「页面没有内容数据」。同一时刻首页 `/category` 与榜单 `/rank` 仍是服务端渲染，
+     * 换 UA、带 Referer、带上 ttwid、或自己往 Cookie 里塞一个 `__ac_signature` 都不放行这两页（本机逐个试过）。
+     *
+     * 于是元信息改走站方 App 自己在用的书籍详情接口（[bookMeta]，与目录接口同一族签名、同一个浏览身份，
+     * 不需要登录也不需要注册播放设备），分集继续走 [directoryEpisodes]。网页详情页 [webDetail] 留在后面兜底：
+     * 站方哪天恢复服务端渲染它照旧能用，旧那条路径的测试也照旧成立。
+     */
     fun detail(id: String): Detail {
+        require(id.matches(Regex("[0-9]{1,30}")))
+        appDetail(id)?.let { return it }
+        return webDetail(id)
+    }
+    /** 站方 App 的书籍详情接口 `/reading/bookapi/detail/v/?book_id=`，见 [detail] 的说明。 */
+    private fun appDetail(id: String): Detail? {
+        val meta=bookMeta(id) ?: return null
+        val episodes=directoryEpisodes(id) ?: return null
+        return Detail(meta.copy(id=id,badge="全 ${episodes.size} 集"),episodes)
+    }
+    /**
+     * 元信息来自书籍详情接口的 `data`：`book_name` 是片名，`abstract` 是简介，`tags`/`category` 是标签，
+     * `thumb_url` 是竖版海报，`final_chapter_number` 是集数。2026-12-16 本机对真人剧与漫剧各取样本，
+     * 三条域名都有 `code=0`，集数与目录接口给出的分集条数一致。
+     * 缺片名以外的字段不应当放弃这条路径：封面或简介缺失时界面本来就允许留空。
+     */
+    private fun bookMeta(bookId: String): Series? {
+        val values=VendorConstants.device.plus(mapOf("book_id" to bookId))
+        for(host in PlayRetryPlan.hosts) {
+            try {
+                val request=signer.sign("https://$host/reading/bookapi/detail/v/",values)
+                parseBookDetail(text(request.url,request))?.let { return it }
+            } catch(problem: Exception) {
+                if(Thread.currentThread().isInterrupted) throw problem
+            }
+        }
+        return null
+    }
+    private fun parseBookDetail(raw: String): Series? {
+        val root=runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if(root.optInt("code",-1)!=0) return null
+        val book=root.optJSONObject("data") ?: return null
+        val title=book.str("book_name").ifEmpty { book.str("original_book_name") }
+        if(title.isBlank()) return null
+        val cover=listOf("thumb_url","expand_thumb_url","detail_page_thumb_url").map { book.str(it) }
+            .firstOrNull { it.startsWith("http") }.orEmpty()
+        val count=listOf("final_chapter_number","drama_chapter_number","chapter_number").firstNotNullOfOrNull { key ->
+            val value=book.opt(key)
+            (value as? Number)?.toInt() ?: value?.toString()?.toIntOrNull()
+        }?.takeIf { it>0 } ?: 0
+        val tags=book.str("tags").ifEmpty { book.str("pure_category_tags") }.ifEmpty { book.str("category") }
+            .split(',', '，').map { it.trim() }.filter { it.isNotBlank() }.distinct().take(5).joinToString(" · ")
+        return Series(book.str("book_id"),title,cleanUrl(cover),
+            book.str("abstract").ifEmpty { book.str("book_abstract_v2") },
+            if(count>0) "全 $count 集" else "",tags)
+    }
+    /** 旧的网页详情页路径，2026-12-16 起在真机上会被反爬挑战页挡住，见 [detail]。 */
+    private fun webDetail(id: String): Detail {
         require(id.matches(Regex("[0-9]{1,30}")))
         val o=router("$site/detail?series_id=$id").optJSONObject("detail_page")?.optJSONObject("seriesDetail") ?: throw IOException("剧集详情暂不可用")
         val raw=o.optJSONArray("vid_list")

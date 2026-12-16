@@ -35,6 +35,8 @@ Mac/TV 共用评论签名的第三方许可：
 
 本集评论的协议字段参考 yangbin1322/hongguo-player 公开发行包中的接口线索（https://github.com/yangbin1322/hongguo-player/releases/tag/v1.2.11），以匿名请求核实数据来源和游标推进后独立实现；未纳入该客户端的代码、资源或二进制。
 
+整剧剧评走站方 App 的 `/reading/ugc/novel_comment/book/v/`：接口路径取自本机已安装的红果 App（`com.phoenix.read` 的 `base.apk`）内的接口常量表，以匿名请求核实响应字段、分页游标与评分写法后独立实现；未纳入该客户端的代码、资源或二进制。
+
 弹幕评论签名的通用 Argus / Simon 结构参考并改写自 tr4cex/TikTok-Encryption（MIT）：
 https://github.com/tr4cex/TikTok-Encryption 。Gorgon、Ladon 基于本仓库已有 GPL core Signer 改写。红果请求字段为匿名读取验证的协议参数。未纳入许可证未确认的 guoapp 实现。
 
