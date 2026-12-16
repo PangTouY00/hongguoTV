@@ -245,6 +245,56 @@ class ContentRepositoryTest {
         assertEquals("分集数据异常",assertThrows(IOException::class.java){ repo.detail("123") }.message)
     }
 
+    /**
+     * 2026-12-16 起站方详情页与播放器页都换成了客户端渲染：未登录抓取只回一份 72KB 的 `_$jsvmprt` 反爬挑战页，
+     * 没有 `_ROUTER_DATA`。这时候片名、简介、标签、海报要走站方 App 自己在用的书籍详情接口，
+     * 分集继续走目录接口，界面上才不会再出现「暂时无法加载」加「页面没有内容数据」。
+     */
+    @Test fun detailUsesAppEndpointsWhenTheWebPageIsAnAntiBotChallenge() {
+        val requested=mutableListOf<String>()
+        val repo=repository { request ->
+            requested+=request.url.encodedPath
+            when(request.url.encodedPath) {
+                // 真机上这一页现在回的就是这种没有内容数据的挑战页。
+                "/detail" -> "<html><head></head><body><script>var glb;(glb=\"undefined\"==typeof window?global:window)._\$jsvmprt=function(b,e,f){}</script></body></html>"
+                "/reading/bookapi/detail/v/" -> JSONObject().put("code",0).put("message","SUCCESS").put("data",JSONObject()
+                    .put("book_id","7704577081954274328").put("book_name","蜜梨传3").put("abstract","黛蜜梨被未婚夫退婚。")
+                    .put("tags","剧情,古风").put("thumb_url","https:\\u002F\\u002Fexample.com\\u002Fposter.jpg").put("final_chapter_number",300)).toString()
+                "/reading/bookapi/directory/all_items/v/" -> JSONObject().put("code",0).put("message","SUCCESS")
+                    .put("data",JSONObject().put("item_data_list",JSONArray()
+                        .put(JSONObject().put("item_id","7701227778389068824")).put(JSONObject().put("item_id","7701227781400579096")))).toString()
+                else -> error("未预期的请求 ${request.url.encodedPath}")
+            }
+        }
+        val detail=repo.detail("7704577081954274328")
+        assertEquals(listOf("7701227778389068824","7701227781400579096"),detail.episodes)
+        assertEquals("蜜梨传3",detail.series.title)
+        assertEquals("黛蜜梨被未婚夫退婚。",detail.series.description)
+        assertEquals("剧情 · 古风",detail.series.tags)
+        assertEquals("https://example.com/poster.jpg",detail.series.cover)
+        // 集数按目录接口真实给出的条数写，不照书籍详情接口自称的那个数字报。
+        assertEquals("全 2 集",detail.series.badge)
+        // 被挡住的那一页排在后面：先取能用的那两个接口，不为一页注定失败的 HTML 先等一次。
+        assertFalse(requested.contains("/detail"))
+    }
+
+    /** 书籍详情接口哪天不再给这部剧供数时，旧的网页详情页仍然照旧能用，不要把回退路径一起关掉。 */
+    @Test fun detailFallsBackToTheWebPageWhenTheAppBookEndpointRejectsTheTitle() {
+        val repo=repository { request ->
+            when(request.url.encodedPath) {
+                "/reading/bookapi/detail/v/" -> JSONObject().put("code",101104).put("message","BOOK_NOT_EXIST_ERROR").toString()
+                "/detail" -> "window._ROUTER_DATA=" + JSONObject().put("loaderData",JSONObject().put("detail_page",JSONObject().put("seriesDetail",
+                    JSONObject().put("series_id","7701226234214108185").put("series_name","聚宝仙盆之杂灵根才是真BOSS第十五季")
+                        .put("series_cover","https:\\u002F\\u002Fexample.com/c.jpg").put("series_intro","简介").put("episode_cnt",300)
+                        .put("vid_list",JSONArray().put("7701227778389068824").put("7701227781400579096"))))).toString()
+                else -> error("未预期的请求 ${request.url.encodedPath}")
+            }
+        }
+        val detail=repo.detail("7701226234214108185")
+        assertEquals("聚宝仙盆之杂灵根才是真BOSS第十五季",detail.series.title)
+        assertEquals(listOf("7701227778389068824","7701227781400579096"),detail.episodes)
+    }
+
     /** 未单独准备的测试一律把新接口当成不可用，让它们继续走旧接口的回退链路。 */
     private fun repository(clock: () -> Long = System::currentTimeMillis, respond: (Request) -> String) = ContentRepository(
         OkHttpClient.Builder().addInterceptor { chain ->

@@ -78,6 +78,22 @@
 
 **2026-11-27 起多了一种新情况：详情页写着 300 集，分集列表只有 3 条。** 官网详情页的 `seriesDetail.vid_list` 从全集纯数字 id 换成了 `v1_` 混淆串（本机与上游拿到的都是 3 条），同一页的 `episode_cnt` 仍然写着 300。这时首页、榜单、详情卡片全部正常，只有点进某一集被拦成「分集数据异常」。判法不用猜：取那一页，看 `vid_list` 里是不是纯数字——不是，就与签名无关，是分集的来源换了。0.1.30 起分集退回站方 App 自己在用的 `/reading/bookapi/directory/all_items/v/`（只要 v4 那一族签名，不需要设备注册、不需要账号）。这条接口有两种响应形态：带 `code=0` 的，和没有 `code` 字段但 `message=SUCCESS` 的——只认前者会把后者误判成失败。
 
+## E. 详情页与播放器页回反爬挑战页（2026-12-16）
+
+界面上的样子：首页预览里试播能播，选进来以后那一屏停在「正在加载剧集…」，下面「暂时无法加载，请检查网络后重试。」，再下面一行小字「页面没有内容数据」加一个「重试」。那句小字不是通用文案，是异常原文——`ContentRepository.extractRouter` 在 HTML 里找不到 `_ROUTER_DATA` 时抛的就是它。
+
+判法（本机一次跑完，不用猜）：
+
+1. 取首页 `/category?tab=1&sort_type=1` 与榜单 `/rank/hot-comic-drama`：仍然服务端渲染（响应头 `x-modernjs-render: server`），`_ROUTER_DATA` 都在，245KB 与 232KB。
+2. 取 `/detail?series_id=<任意一部>` 与 `/player/<series>/<episode>`：两部不同的剧、四种 UA（App UA、WebView UA、桌面 Chrome、`Mozilla/5.0`）、带 Referer、带 ttwid、自己往 Cookie 里塞一个 `__ac_signature`，回的全是同一份 72914 字节的页面——里面只有 `_$jsvmprt` 那段字节码和 `window.byted_acrawler.init(...)`：读 cookie `__ac_nonce`，算出 `__ac_signature` 写回 cookie，再 `location.reload()`。换个 id 有时回一份 6KB 的「验证码中间页」。
+3. 同一时刻用同一个浏览身份取 `/reading/bookapi/detail/v/?book_id=<同一部>`：`code=0`，`book_name`、`abstract`、`tags`、`category`、`thumb_url`、`final_chapter_number` 都在；真人剧与漫剧各取样本，三条域名都给出数据。
+
+结论：与签名无关，也与具体这部剧无关——站方把这两页换成了客户端渲染，不在客户端里跑那段私有字节码就拿不到页面数据。自己塞 `__ac_signature` 不通，因为它是那段字节码按 `__ac_nonce` 算出来的。
+
+处理：剧集元信息改走站方 App 自己在用的 `/reading/bookapi/detail/v/?book_id=`（与目录接口同一族签名、同一个浏览身份，不需要账号也不需要注册播放设备），分集继续走 `/reading/bookapi/directory/all_items/v/`；网页详情页 `webDetail` 留在后面兜底，站方哪天恢复服务端渲染它照旧能用。`core/src/test` 的 `detailUsesAppEndpointsWhenTheWebPageIsAnAntiBotChallenge` 用一份挑战页把这条路径钉住，`detailFallsBackToTheWebPageWhenTheAppBookEndpointRejectsTheTitle` 钉住兜底那条。复现整条链：`tools/probes/DetailChainProbe.kt`，从搜索这部剧开始，到详情给出的片名与全量分集，再到第一集取址。
+
+还受影响的一条：公开评论与剧评读的是 `/player/<series>/<episode>` 与 `/detail?series_id=` 那两页里的 `_ROUTER_DATA`（`PublicComments`），这两页同样回挑战页，所以现在点开评论会失败。这一条没有换数据源，仍未处理。
+
 ## 每次都要跑完的验证顺序
 
 1. 本机探针取址：证明能拿到 `video_list` 与几档清晰度。这一步失败就不要往下走。
