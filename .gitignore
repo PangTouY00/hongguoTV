@@ -22,6 +22,8 @@ __pycache__/
 !.env.example
 *.jks
 *.keystore
+# 例外：全项目唯一的签名密钥要随仓库走，原因见 .github/signing/SIGNING.md
+!.github/signing/*.keystore
 keystore.properties
 
 # Local captures and downloaded media
