@@ -37,17 +37,15 @@ jobs:
           set -euo pipefail
           key=.github/signing/debug.keystore
           [ -f "$key" ] || exit 0
-          # 用 -o 直接写文件：keytool 往 stdout 走时，它自己的告警会混进管道把后续解码弄失败。
-          "$JAVA_HOME/bin/keytool" -export -rfc -keystore "$key" -alias androiddebugkey \
-            -storepass android -o .github/signing/certificate.pem 2>/dev/null
-          # apksigner 打印的正是这份证书 DER 的 SHA-256，所以这里必须转成 DER 再算。
-          fingerprint="$(openssl x509 -in .github/signing/certificate.pem -outform der | openssl dgst -sha256 | sed 's/.*= //')"
+          # keytool 打印的 Certificate fingerprint (SHA-256) 就是证书 DER 的 SHA-256，
+          # 和构建日志里 apksigner verify --print-certs 读到的是同一个值。
+          fingerprint="$("$JAVA_HOME/bin/keytool" -list -keystore "$key" -storepass android \
+            | sed -n 's/.*Certificate fingerprint (SHA-256): //p' | head -n1 | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ -z "$fingerprint" ]; then echo "读不到证书指纹"; exit 1; fi
           echo "把这一行原样写进 .github/signing/certificate-sha256.txt："
           echo "certificate-sha256=$fingerprint"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: repository-signing-key
-          path: |
-            .github/signing/debug.keystore
-            .github/signing/certificate.pem
+          path: .github/signing/debug.keystore
           retention-days: 90
