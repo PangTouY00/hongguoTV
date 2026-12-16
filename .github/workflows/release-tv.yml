@@ -49,25 +49,27 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('kotlin-tv/gradle/wrapper/gradle-wrapper.properties', 'kotlin-tv/gradle.properties', 'kotlin-tv/**/*.gradle.kts', 'kotlin-tv/**/libs.versions.toml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
-      - name: Cache the shared signing key
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.android
-          key: hongguotv-signing-key-v2
-      - name: Prepare the one signing key every build uses
+      - name: Sign with the key stored in this repository
         run: |
           set -euo pipefail
-          # 密钥必须写在被缓存的目录里，并让构建工具确实去这个目录取，否则每次构建都换一把签名。
+          # 签名密钥随仓库走，不依赖 Actions 缓存：缓存一旦被清理，构建会当场新造一把签名，
+          # 新正式包就无法覆盖已装机的旧版本，App 内的自动更新也会装不上。
+          key=.github/signing/debug.keystore
+          fp=.github/signing/certificate-sha256.txt
+          mkdir -p .github/signing
+          if [ ! -f "$key" ] || [ ! -f "$fp" ]; then
+            git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
+            git show "origin/main:$key" > "$key" 2>/dev/null || true
+            git show "origin/main:$fp" > "$fp" 2>/dev/null || true
+          fi
+          if [ ! -s "$key" ] || [ ! -s "$fp" ]; then
+            echo "::error::缺少 $key 或 $fp。请先运行 “Prepare the shared signing key” workflow，把生成的密钥与指纹提交进仓库。"
+            exit 1
+          fi
           export ANDROID_USER_HOME="$HOME/.android"
           echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_USER_HOME"
-          if [ ! -f "$ANDROID_USER_HOME/debug.keystore" ]; then
-            echo "No cached signing key was restored; generating one that later builds will reuse."
-            "$JAVA_HOME/bin/keytool" -genkeypair -storetype JKS -keystore "$ANDROID_USER_HOME/debug.keystore" \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10950 \
-              -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          ls -l "$ANDROID_USER_HOME/debug.keystore"
+          cp "$key" "$ANDROID_USER_HOME/debug.keystore"
       - name: Run the checks and build the debug APK
         id: build
         run: |
@@ -144,24 +146,26 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('kotlin-tv/gradle/wrapper/gradle-wrapper.properties', 'kotlin-tv/gradle.properties', 'kotlin-tv/**/*.gradle.kts', 'kotlin-tv/**/libs.versions.toml') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
-      - name: Cache the shared signing key
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.android
-          key: hongguotv-signing-key-v2
-      - name: Prepare the one signing key every build uses
+      - name: Sign with the key stored in this repository
         run: |
           set -euo pipefail
+          # 4.4 线的代码来自 android44-support 分支，但签名密钥全项目只有一把：从 main 取同一把。
+          key=.github/signing/debug.keystore
+          fp=.github/signing/certificate-sha256.txt
+          mkdir -p .github/signing
+          if [ ! -f "$key" ] || [ ! -f "$fp" ]; then
+            git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
+            git show "origin/main:$key" > "$key" 2>/dev/null || true
+            git show "origin/main:$fp" > "$fp" 2>/dev/null || true
+          fi
+          if [ ! -s "$key" ] || [ ! -s "$fp" ]; then
+            echo "::error::缺少 $key 或 $fp。请先运行 “Prepare the shared signing key” workflow，把生成的密钥与指纹提交进仓库。"
+            exit 1
+          fi
           export ANDROID_USER_HOME="$HOME/.android"
           echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
           mkdir -p "$ANDROID_USER_HOME"
-          if [ ! -f "$ANDROID_USER_HOME/debug.keystore" ]; then
-            echo "No cached signing key was restored; generating one that later builds will reuse."
-            "$JAVA_HOME/bin/keytool" -genkeypair -storetype JKS -keystore "$ANDROID_USER_HOME/debug.keystore" \
-              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10950 \
-              -storepass android -keypass android -dname "CN=Android Debug,O=Android,C=US"
-          fi
-          ls -l "$ANDROID_USER_HOME/debug.keystore"
+          cp "$key" "$ANDROID_USER_HOME/debug.keystore"
       - name: Run the checks and build the Android 4.4 APK
         run: |
           set -euo pipefail
@@ -303,6 +307,14 @@ jobs:
           done
           count="$(printf '%s' "$fingerprints" | sed '/^$/d' | sort -u | wc -l)"
           [ "$count" -eq 1 ] || { echo "同一次发布的多个构建签名不一致"; exit 1; }
+          # 只比对同一次发布还不够：跨版本必须同一把签名，否则已装机的用户升级时会被系统拒绝。
+          expected="$(grep -oE '[0-9a-f]{64}' .github/signing/certificate-sha256.txt | head -n1)"
+          only="$(printf '%s' "$fingerprints" | sed '/^$/d' | sort -u | head -n1)"
+          if [ "$only" != "$expected" ]; then
+            echo "::error::本次发布的签名是 $only，仓库要求的是 $expected。签名一变，已装机的用户就只能卸载重装。"
+            exit 1
+          fi
+          echo "签名与仓库记录一致：$expected"
       - name: Publish the formal release
         env:
           GH_TOKEN: ${{ github.token }}

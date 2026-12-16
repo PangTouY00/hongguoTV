@@ -1,0 +1,5 @@
+# 本仓库所有 APK 的签名证书指纹，与 apksigner verify --print-certs 读到的是同一个值。
+# CI 会用它逐个核对构建产物：对不上就停。签名一旦变化，已装机的用户升级时会被系统拒绝，
+# 只能卸载重装，App 内的自动更新也会失败。
+# 轮换密钥：运行 “Prepare the shared signing key” workflow，把新密钥提交到 debug.keystore，并同步改这一行。
+85164d70e4ffcee6204af069703e6c26430c7553bc0b109af5ef241bfe1098ae
